@@ -48,5 +48,6 @@ Deploys happen on push to main through Workers Builds. Never run `wrangler deplo
 - mode: deps.dependabot-mechanism=workflow-run
 - mode: stack.type=workers
 - mode: test.coverage-ratchet=compare-job
+- exception: auth.web - Only /admin sits behind Cloudflare Access. /v1, the WebSub callback and /connect use the app's own invite tokens or signatures. Reason: they are called by a phone app and by YouTube's hub, which cannot do an interactive Access login, and public mode must work without one. (2026-12-11)
 
 <!-- stack:end -->
