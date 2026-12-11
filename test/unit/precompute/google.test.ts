@@ -7,6 +7,7 @@ import {
   authUrl,
   exchangeCode,
   listSubscriptions,
+  refreshAccessToken,
   revokeToken,
   signState,
   verifyState,
@@ -283,5 +284,42 @@ describe("state", () => {
   it("refuses to sign an invalid nonce", async () => {
     await expect(signState("master", now, "short")).rejects.toThrow();
     await expect(signState("master", now, "has.dot.in.it")).rejects.toThrow();
+  });
+});
+
+describe("refreshAccessToken", () => {
+  const args = { clientId: "cid", clientSecret: "sec", refreshToken: "rt" };
+
+  it("posts a refresh_token grant and returns the access token", async () => {
+    const { fetchFn, calls } = fake([json({ access_token: "new" })]);
+    expect(await refreshAccessToken(fetchFn, args)).toEqual({ ok: true, accessToken: "new" });
+    expect(calls[0]?.input).toBe("https://oauth2.googleapis.com/token");
+    expect(Object.fromEntries(new URLSearchParams(calls[0]?.init?.body as string))).toEqual({
+      grant_type: "refresh_token",
+      refresh_token: "rt",
+      client_id: "cid",
+      client_secret: "sec",
+    });
+  });
+
+  it("maps errors", async () => {
+    expect(
+      await refreshAccessToken(fake([json({ error: "invalid_grant" }, 400)]).fetchFn, args),
+    ).toEqual({
+      ok: false,
+      error: "invalid_grant",
+    });
+    expect(await refreshAccessToken(fake([json({})]).fetchFn, args)).toEqual({
+      ok: false,
+      error: "bad_response",
+    });
+    expect(await refreshAccessToken(fake([new Response("x")]).fetchFn, args)).toEqual({
+      ok: false,
+      error: "bad_response",
+    });
+    expect(await refreshAccessToken(fake([new Error("down")]).fetchFn, args)).toEqual({
+      ok: false,
+      error: "network_error",
+    });
   });
 });

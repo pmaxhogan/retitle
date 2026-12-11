@@ -29,3 +29,20 @@ export {
   isTooOld,
   nextPollAt,
 } from "./schedule.ts";
+export { refreshAccessToken } from "./google.ts";
+export { seal, open } from "./crypto.ts";
+export { connectPage, resultPage, privacyPage, esc } from "./pages.ts";
+export {
+  handleConnect,
+  handlePrivacy,
+  handleImport,
+  handleGoogleStart,
+  handleGoogleCallback,
+  handleGoogleDisconnect,
+  handleWebSubVerify,
+  handleWebSubPush,
+  tickPrecompute,
+} from "./handlers.ts";
+export type { TickBudget, TickResult } from "./handlers.ts";
+export { DEFAULT_HUB_LEASE_SECONDS, DEFAULT_FEED_POLL_SECONDS, googleEnabled } from "./types.ts";
+export type { PrecomputeStore, PrecomputeConfig, PrecomputeDeps } from "./types.ts";

@@ -89,6 +89,40 @@ export async function exchangeCode(
   };
 }
 
+/** Trade a stored refresh token for a short-lived access token. */
+export async function refreshAccessToken(
+  fetchFn: FetchFn,
+  o: { clientId: string; clientSecret: string; refreshToken: string },
+): Promise<{ ok: true; accessToken: string } | { ok: false; error: string }> {
+  let res: Response;
+  try {
+    res = await fetchFn(
+      TOKEN_URL,
+      formInit({
+        grant_type: "refresh_token",
+        refresh_token: o.refreshToken,
+        client_id: o.clientId,
+        client_secret: o.clientSecret,
+      }),
+    );
+  } catch {
+    return { ok: false, error: "network_error" };
+  }
+  let json: unknown = null;
+  try {
+    json = await res.json();
+  } catch {
+    // Handled below.
+  }
+  if (!res.ok) return { ok: false, error: errorCode(res.status, json) };
+  const access = (
+    json && typeof json === "object" ? json : ({} as Record<string, unknown>)
+  ) as Record<string, unknown>;
+  const token = access["access_token"];
+  if (typeof token !== "string" || token === "") return { ok: false, error: "bad_response" };
+  return { ok: true, accessToken: token };
+}
+
 interface SubscriptionsPage {
   nextPageToken?: unknown;
   items?: unknown;
