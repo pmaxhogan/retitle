@@ -29,7 +29,7 @@ code { background: #8882; padding: .1rem .3rem; word-break: break-all; }
 
 <h2>Tokens</h2>
 <form id="create"><input id="label" placeholder="label" maxlength="80" required>
-  <select id="role"><option value="reader">reader</option><option value="supplier" selected>supplier</option><option value="fetcher">fetcher</option></select>
+  <select id="role"><option value="reader" selected>reader</option><option value="supplier">supplier</option><option value="fetcher">fetcher</option></select>
   <button>Create token</button></form>
 <p id="fresh" hidden>Copy it now, it is not shown again: <code id="fresh-token"></code></p>
 <table><thead><tr><th>Id</th><th>Label</th><th>Role</th><th>Created</th><th>Status</th><th></th></tr></thead>
@@ -74,7 +74,24 @@ async function refresh() {
       const row = document.createElement("tr");
       cell(row, t.id);
       cell(row, t.label);
-      cell(row, t.role);
+      const roleCell = cell(row, "");
+      if (t.revokedAt) {
+        roleCell.textContent = t.role;
+      } else {
+        const select = document.createElement("select");
+        for (const role of ["reader", "supplier", "fetcher"]) {
+          const option = document.createElement("option");
+          option.value = role;
+          option.textContent = role;
+          option.selected = role === t.role;
+          select.append(option);
+        }
+        select.addEventListener("change", async () => {
+          try { await api("/admin/api/tokens/" + encodeURIComponent(t.id), "PATCH", { role: select.value }); await refresh(); }
+          catch (e) { show(e); await refresh(); }
+        });
+        roleCell.append(select);
+      }
       cell(row, new Date(t.createdAt * 1000).toISOString());
       cell(row, t.revokedAt ? "revoked" : "active");
       const action = cell(row, "");

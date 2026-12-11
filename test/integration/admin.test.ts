@@ -213,7 +213,7 @@ describe("tokens", () => {
 
     const listed = await body((await call(h.deps, asAdmin("GET", "/api/tokens"))).res);
     expect(listed["tokens"]).toEqual([
-      { id: made["id"], label: "my phone", role: "supplier", createdAt: NOW, revokedAt: null },
+      { id: made["id"], label: "my phone", role: "reader", createdAt: NOW, revokedAt: null },
     ]);
     expect(JSON.stringify(listed)).not.toContain(made["token"]);
 
@@ -250,7 +250,7 @@ describe("tokens", () => {
     expect((await call(h.deps, asAdmin("DELETE", "/api/tokens/a b"))).res.status).toBe(404);
     const get405 = await call(h.deps, asAdmin("GET", "/api/tokens/tk_x"));
     expect(get405.res.status).toBe(405);
-    expect(get405.res.headers.get("allow")).toBe("DELETE");
+    expect(get405.res.headers.get("allow")).toBe("DELETE, PATCH");
     expect((await call(h.deps, asAdmin("PUT", "/api/tokens"))).res.status).toBe(405);
   });
 });
@@ -501,7 +501,7 @@ describe("preview", () => {
 });
 
 describe("token roles", () => {
-  it("creates a token with the asked role, supplier by default, and lists it", async () => {
+  it("creates a token with the asked role, reader by default, and lists it", async () => {
     const h = harness();
     const made = await body(
       (await call(h.deps, asAdmin("POST", "/api/tokens", { label: "home", role: "fetcher" }))).res,
@@ -510,15 +510,20 @@ describe("token roles", () => {
     const plain = await body(
       (await call(h.deps, asAdmin("POST", "/api/tokens", { label: "phone" }))).res,
     );
-    expect(plain["role"]).toBe("supplier");
+    expect(plain["role"]).toBe("reader");
     const reader = await body(
       (await call(h.deps, asAdmin("POST", "/api/tokens", { label: "tv", role: "reader" }))).res,
     );
     expect(reader["role"]).toBe("reader");
+    const supplier = await body(
+      (await call(h.deps, asAdmin("POST", "/api/tokens", { label: "me", role: "supplier" }))).res,
+    );
+    expect(supplier["role"]).toBe("supplier");
 
     const listed = await body((await call(h.deps, asAdmin("GET", "/api/tokens"))).res);
     expect(listed["tokens"].map((t: { role: string }) => t.role).sort()).toEqual([
       "fetcher",
+      "reader",
       "reader",
       "supplier",
     ]);
@@ -546,10 +551,62 @@ describe("token roles", () => {
     expect((await call(h.deps, get("/v1/wanted", fetcher["token"]))).res.status).toBe(200);
   });
 
-  it("offers the roles on the page", async () => {
+  it("offers the roles on the page, reader preselected, and a control per token", async () => {
     const h = harness();
     const html = await (await call(h.deps, get("/admin"))).res.text();
     for (const role of ["reader", "supplier", "fetcher"]) expect(html).toContain(`value="${role}"`);
+    expect(html).toContain('<option value="reader" selected>');
+    expect(html).not.toContain('<option value="supplier" selected>');
+    expect(html).toContain('"PATCH"');
+  });
+
+  it("changes an existing token's role, and the new role applies at once", async () => {
+    const h = harness();
+    const made = await body(
+      (await call(h.deps, asAdmin("POST", "/api/tokens", { label: "phone" }))).res,
+    );
+    expect((await call(h.deps, get("/v1/wanted", made["token"]))).res.status).toBe(403);
+
+    const patched = await call(
+      h.deps,
+      asAdmin("PATCH", `/api/tokens/${made["id"]}`, { role: "fetcher" }),
+    );
+    expect(patched.res.status).toBe(200);
+    expect(await body(patched.res)).toEqual({ ok: true, id: made["id"], role: "fetcher" });
+    expect((await call(h.deps, get("/v1/wanted", made["token"]))).res.status).toBe(200);
+    expect((await store().listTokens())[0]?.role).toBe("fetcher");
+
+    await call(h.deps, asAdmin("PATCH", `/api/tokens/${made["id"]}`, { role: "reader" }));
+    expect((await call(h.deps, get("/v1/wanted", made["token"]))).res.status).toBe(403);
+  });
+
+  it("refuses a bad role or an unknown token on a role change, and needs the admin", async () => {
+    const h = harness();
+    const made = await body(
+      (await call(h.deps, asAdmin("POST", "/api/tokens", { label: "phone" }))).res,
+    );
+    for (const role of ["admin", 5, null, undefined]) {
+      const { res } = await call(
+        h.deps,
+        asAdmin("PATCH", `/api/tokens/${made["id"]}`, role === undefined ? {} : { role }),
+      );
+      expect(res.status, String(role)).toBe(400);
+      expect(await body(res)).toEqual({ error: "bad_role" });
+    }
+    const missing = await call(
+      h.deps,
+      asAdmin("PATCH", "/api/tokens/tk_unknown", { role: "reader" }),
+    );
+    expect(missing.res.status).toBe(404);
+    expect((await store().listTokens())[0]?.role).toBe("reader");
+    const anon = await call(
+      h.deps,
+      new Request(`https://retitle.test/admin/api/tokens/${made["id"]}`, {
+        method: "PATCH",
+        body: JSON.stringify({ role: "fetcher" }),
+      }),
+    );
+    expect(anon.res.status).toBe(401);
   });
 });
 

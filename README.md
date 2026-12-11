@@ -86,7 +86,8 @@ A server runs in one of two modes:
   and daily limits. Supplying still needs a token.
 
 A token has a role: `reader` (look up and ask), `supplier` (also supply videos the server
-could not read) or `fetcher` (also work through the waiting list).
+could not read) or `fetcher` (also work through the waiting list). New tokens are readers;
+make your own phone a supplier on the admin page.
 
 ## Running your own
 

@@ -726,7 +726,7 @@ export class Store extends DurableObject<Env> {
   async createToken(
     label: string,
     now: number,
-    role: TokenRole = "supplier",
+    role: TokenRole = "reader",
   ): Promise<{ id: string; token: string }> {
     const sql = this.ctx.storage.sql;
     const id = `tk_${toHex(crypto.getRandomValues(new Uint8Array(6)))}`;
@@ -759,6 +759,15 @@ export class Store extends DurableObject<Env> {
         createdAt: r.created_at,
         revokedAt: r.revoked_at,
       }));
+  }
+
+  /** True when the token exists. Takes effect on the token's next request. */
+  async setTokenRole(id: string, role: TokenRole): Promise<boolean> {
+    const sql = this.ctx.storage.sql;
+    const row = sql.exec<{ id: string }>("SELECT id FROM tokens WHERE id = ?", id).toArray()[0];
+    if (row === undefined) return false;
+    sql.exec("UPDATE tokens SET role = ? WHERE id = ?", role, id);
+    return true;
   }
 
   /** True when the token exists (it is revoked afterwards; an earlier revocation time is kept). */

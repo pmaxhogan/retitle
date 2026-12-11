@@ -67,7 +67,7 @@ describe("tokens", () => {
     expect(made.token).toMatch(/^rt_[A-Za-z0-9_-]{43}$/);
     expect(made.id).toMatch(/^tk_[0-9a-f]{12}$/);
     expect(await store().listTokens()).toEqual([
-      { id: made.id, label: "phone", role: "supplier", createdAt: NOW, revokedAt: null },
+      { id: made.id, label: "phone", role: "reader", createdAt: NOW, revokedAt: null },
     ]);
     const dump = await dumpStore();
     expect(dump).not.toContain(made.token);
@@ -711,15 +711,18 @@ const waiting = (n: number) =>
   Array.from({ length: n }, (_, i) => `w${String(i).padStart(10, "0")}`);
 
 describe("token roles", () => {
-  it("defaults to supplier and lists the role", async () => {
-    await store().createToken("a", NOW);
-    await store().createToken("b", NOW, "reader");
+  it("defaults to reader, lists the role and changes it", async () => {
+    const a = await store().createToken("a", NOW);
+    await store().createToken("b", NOW, "supplier");
     await store().createToken("c", NOW, "fetcher");
     expect((await store().listTokens()).map((t) => t.role).sort()).toEqual([
       "fetcher",
       "reader",
       "supplier",
     ]);
+    expect(await store().setTokenRole(a.id, "supplier")).toBe(true);
+    expect(await store().setTokenRole("tk_unknown", "supplier")).toBe(false);
+    expect((await store().listTokens()).filter((t) => t.role === "supplier")).toHaveLength(2);
   });
 
   it("lets every role look up and generate", async () => {

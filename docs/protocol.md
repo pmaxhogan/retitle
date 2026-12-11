@@ -149,6 +149,9 @@ could not read itself: `{ "videos": ["<id>", ...], "retryAfter": t }`, at most `
 | `supplier` | yes               | yes    | no           |
 | `fetcher`  | yes               | yes    | yes          |
 
+A new token is a `reader`; the admin page (or `PATCH /admin/api/tokens/<id>` with
+`{"role": ...}`) changes it.
+
 A supplier is trusted to report a video's details and transcript truthfully: give that
 role only to people you would let write to the shared cache.
 

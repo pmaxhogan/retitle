@@ -66,7 +66,7 @@ export async function admin(c: Ctx, path: string): Promise<Response> {
       const body = await readJsonObject(c.request, BODY_LIMIT);
       const label = typeof body?.["label"] === "string" ? body["label"].trim() : "";
       if (label === "" || label.length > LABEL_MAX) return errorJson(400, "bad_label");
-      const role = body?.["role"] === undefined ? "supplier" : body["role"];
+      const role = body?.["role"] === undefined ? "reader" : body["role"];
       if (role !== "reader" && role !== "supplier" && role !== "fetcher") {
         return errorJson(400, "bad_role");
       }
@@ -78,10 +78,21 @@ export async function admin(c: Ctx, path: string): Promise<Response> {
 
   const tokenRoute = /^\/api\/tokens\/([A-Za-z0-9_-]{1,64})$/.exec(path);
   if (tokenRoute !== null) {
-    if (method !== "DELETE") return errorJson(405, "method_not_allowed", { allow: "DELETE" });
-    return (await store.revokeToken(tokenRoute[1] ?? "", now))
-      ? json({ ok: true })
-      : errorJson(404, "not_found");
+    const id = tokenRoute[1] ?? "";
+    if (method === "PATCH") {
+      const body = await readJsonObject(c.request, BODY_LIMIT);
+      const role = body?.["role"];
+      if (role !== "reader" && role !== "supplier" && role !== "fetcher") {
+        return errorJson(400, "bad_role");
+      }
+      return (await store.setTokenRole(id, role))
+        ? json({ ok: true, id, role })
+        : errorJson(404, "not_found");
+    }
+    if (method !== "DELETE") {
+      return errorJson(405, "method_not_allowed", { allow: "DELETE, PATCH" });
+    }
+    return (await store.revokeToken(id, now)) ? json({ ok: true }) : errorJson(404, "not_found");
   }
 
   if (path === "/api/stats") {
