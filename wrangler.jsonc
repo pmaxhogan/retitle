@@ -21,8 +21,9 @@
     // "true" serves lookups without a token and lets anyone request a title,
     // under the per-address and daily limits below.
     "PUBLIC_MODE": "false",
-    // Providers in the order they are tried: "workers-ai", "anthropic".
-    "LLM_PROVIDERS": "workers-ai",
+    // Providers in the order they are tried. "anthropic" is skipped when no
+    // ANTHROPIC_API_KEY secret is set, so a fresh deployment runs on Workers AI alone.
+    "LLM_PROVIDERS": "anthropic,workers-ai",
     "WORKERS_AI_MODEL": "@cf/zai-org/glm-4.7-flash",
     "ANTHROPIC_MODEL": "claude-haiku-5-5",
     "DEARROW_API": "https://sponsor.ajay.app",
@@ -36,7 +37,7 @@
   },
   // Secrets, set with `wrangler secret put` or in the dashboard, never here:
   //   ADMIN_TOKEN          bearer token for /admin (scripts, first setup)
-  //   ANTHROPIC_API_KEY    only when LLM_PROVIDERS names "anthropic"
+  //   ANTHROPIC_API_KEY    optional; turns the "anthropic" provider on
   //   ACCESS_TEAM_DOMAIN   <team>.cloudflareaccess.com, to put /admin behind Cloudflare Access
   //   ACCESS_AUD           the Access application's audience tag
 }

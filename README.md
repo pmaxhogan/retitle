@@ -60,13 +60,14 @@ create, no other services.
    deploy command `npx wrangler deploy`), or run `npx wrangler deploy` yourself.
 3. Set the secrets you need (`npx wrangler secret put <NAME>`):
    - `ADMIN_TOKEN`: a long random string; the bearer token for `/admin`.
-   - `ANTHROPIC_API_KEY`: only if `LLM_PROVIDERS` includes `anthropic`.
+   - `ANTHROPIC_API_KEY`: optional. With it, Claude Haiku writes the titles and Workers AI
+     is the fallback.
    - `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`: optional, to protect `/admin` with Cloudflare
      Access instead of (or as well as) the admin token.
 4. Open `/admin`, create a token, and put the server address and the token into the client.
 
-Models and limits are plain variables in `wrangler.jsonc`. The default model runs on
-Workers AI, so a fresh deployment needs no model key at all.
+Models and limits are plain variables in `wrangler.jsonc`. Without an Anthropic key the
+server runs on Workers AI alone, so a fresh deployment needs no model key at all.
 
 ### Being a good neighbour
 

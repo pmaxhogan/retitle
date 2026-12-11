@@ -353,6 +353,19 @@ describe("preview", () => {
     ).toEqual(models.map((m) => [m, `from ${m}`]));
   });
 
+  it("routes a Claude model id to the Anthropic provider", async () => {
+    const seen: { llm: string; anthropic: string }[] = [];
+    const h = harness({
+      makeProviders: (cfg): Provider[] => {
+        seen.push({ llm: cfg.LLM_PROVIDERS, anthropic: cfg.ANTHROPIC_MODEL });
+        return [{ ...PROVIDER, name: "anthropic", model: cfg.ANTHROPIC_MODEL }];
+      },
+    });
+    const { res } = await preview(h, { videoId: ID, models: ["claude-haiku-5-5"] });
+    expect(res.status).toBe(200);
+    expect(seen).toEqual([{ llm: "anthropic", anthropic: "claude-haiku-5-5" }]);
+  });
+
   it("names the provider from its outcome, or from the first provider on failure", async () => {
     const h = harness({
       llm: fakeLlm({ kind: "declined", reason: "music", provider: "anthropic", model: "claude-x" }),

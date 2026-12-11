@@ -10,7 +10,8 @@ import type { Ctx } from "./context.ts";
 const BODY_LIMIT = 4096;
 const LABEL_MAX = 80;
 const MAX_MODELS = 8;
-const MODEL_RE = /^@(?:cf|hf)\/[A-Za-z0-9._/-]{1,120}$/;
+// Workers AI ids (@cf/..., @hf/...) or an Anthropic model id (claude-...).
+const MODEL_RE = /^(?:@(?:cf|hf)\/[A-Za-z0-9._/-]{1,120}|claude-[a-z0-9.-]{1,60})$/;
 
 function adminTokenConfigured(c: Ctx): boolean {
   return (c.env.ADMIN_TOKEN ?? "") !== "";
@@ -179,7 +180,9 @@ async function preview(c: Ctx): Promise<Response> {
       ? [c.deps.makeProviders(c.env, c.fetchFn)]
       : models.map((model) =>
           c.deps.makeProviders(
-            { ...c.env, LLM_PROVIDERS: "workers-ai", WORKERS_AI_MODEL: model },
+            model.startsWith("claude-")
+              ? { ...c.env, LLM_PROVIDERS: "anthropic", ANTHROPIC_MODEL: model }
+              : { ...c.env, LLM_PROVIDERS: "workers-ai", WORKERS_AI_MODEL: model },
             c.fetchFn,
           ),
         );
