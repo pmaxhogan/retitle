@@ -76,7 +76,7 @@ export function genLimits(env: Env): GenLimits {
     genPerDay: parseIntVar(env.GEN_PER_TOKEN_PER_DAY, 2000),
     publicGenPerAddressPerDay: parseIntVar(env.PUBLIC_GEN_PER_ADDRESS_PER_DAY, 40),
     ytFetchPerMin: parseIntVar(env.YT_FETCH_PER_MIN, 6),
-    dailyGenBudget: parseIntVar(env.DAILY_GEN_BUDGET, 20000),
+    dailyGenBudget: parseIntVar(env.DAILY_GEN_BUDGET, 3000),
     supplyPerMin: parseIntVar(env.SUPPLY_PER_TOKEN_PER_MIN, 20),
     supplyPerDay: parseIntVar(env.SUPPLY_PER_TOKEN_PER_DAY, 1000),
     wantedMax: parseIntVar(env.WANTED_MAX, 5000),

@@ -46,7 +46,7 @@ describe("genLimits", () => {
       genPerDay: 2000,
       publicGenPerAddressPerDay: 40,
       ytFetchPerMin: 6,
-      dailyGenBudget: 20000,
+      dailyGenBudget: 3000,
       supplyPerMin: 20,
       supplyPerDay: 1000,
       wantedMax: 5000,

@@ -114,6 +114,10 @@ create, no other services.
 
 Models and limits are plain variables in `wrangler.jsonc`. Without an Anthropic key the
 server runs on Workers AI alone, so a fresh deployment needs no model key at all.
+`DAILY_GEN_BUDGET` is the spending cap: the most titles written per day across everyone
+(3,000 by default, roughly a tenth of a cent each). `PRECOMPUTE_PER_DAY` caps how many
+new uploads are queued ahead of time. Until `ADMIN_TOKEN` or the Access pair is set,
+`/admin` answers 404.
 
 ### Being a good neighbour
 
