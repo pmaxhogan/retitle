@@ -56,8 +56,8 @@ jobs:
       - name: Smoke test
         run: |
           set -u
-          out="$(docker run --rm retitle-fetcher:smoke 2>&1)"
-          code=$?
+          code=0
+          out="$(docker run --rm retitle-fetcher:smoke 2>&1)" || code=$?
           echo "$out"
           test "$code" -eq 2
           echo "$out" | grep -q config_error
