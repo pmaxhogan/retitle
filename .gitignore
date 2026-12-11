@@ -10,3 +10,6 @@ dist/
 coverage/
 .wrangler/
 worker-configuration.d.ts
+
+# Fetcher settings (server address and token)
+fetcher/.env

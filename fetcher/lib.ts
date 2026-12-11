@@ -1,0 +1,429 @@
+import type { CaptionTrack, FetchFn, PlayerResult, TranscriptSegment } from "../src/types.ts";
+import { fetchPlayer, fetchTranscript, pickTrack } from "../src/youtube/index.ts";
+
+export interface Config {
+  /** Origin of the retitle server, no trailing slash. */
+  url: string;
+  token: string;
+  intervalSeconds: number;
+  batch: number;
+  idleSeconds: number;
+  /** DEBUG=1: video ids may appear in the log. */
+  debug: boolean;
+}
+
+export interface Deps {
+  fetchFn: FetchFn;
+  /** Resolves after ms. Tests pass a fake that records the delay. */
+  sleep: (ms: number) => Promise<void>;
+  /** Milliseconds since the epoch. */
+  now: () => number;
+  log: (line: Record<string, unknown>) => void;
+  /** Polled between videos and after each sleep; true ends the loop. */
+  shouldStop?: () => boolean;
+}
+
+export type Failure =
+  | { kind: "unauthorized" }
+  | { kind: "retry"; seconds: number }
+  | { kind: "error"; message: string };
+
+export type LeaseResult = { kind: "ok"; videos: string[]; retryAfter: number } | Failure;
+export type SupplyStatus = "ok" | "none" | "need" | "pending";
+export type SupplyResult =
+  { kind: "ok"; status: SupplyStatus } | { kind: "too_large" } | { kind: "rejected" } | Failure;
+
+export type SupplyBody = { videoId: string; supply: Record<string, unknown> };
+
+export type Outcome =
+  | "supplied"
+  | "unavailable"
+  | "no_captions"
+  | "bot_check"
+  | "error"
+  | "unauthorized"
+  | "retry"
+  | "rejected"
+  | "skipped";
+
+export interface ProcessResult {
+  outcome: Outcome;
+  /** YouTube gave a real answer (not a bot check, not a network error): resets the backoff. */
+  playerOk: boolean;
+  /** Set when outcome is "retry": the server asked us to wait this long. */
+  retrySeconds?: number;
+}
+
+export const MAX_SEGMENTS = 12_000;
+export const BOT_BACKOFF_START_SECONDS = 30 * 60;
+export const BOT_BACKOFF_MAX_SECONDS = 6 * 60 * 60;
+export const AUTH_SLEEP_SECONDS = 10 * 60;
+const DEFAULT_RETRY_SECONDS = 300;
+const MAX_IDLE_SECONDS = 60 * 60;
+const SERVER_TIMEOUT_MS = 30_000;
+
+// ---------------------------------------------------------------- config
+
+function intSetting(
+  env: Record<string, string | undefined>,
+  name: string,
+  def: number,
+  min: number,
+  max: number,
+): number {
+  const raw = env[name];
+  if (raw === undefined || raw.trim() === "") return def;
+  const n = Number(raw.trim());
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw new Error(`${name} must be a whole number from ${min} to ${max}, got "${raw}"`);
+  }
+  return n;
+}
+
+export function readConfig(env: Record<string, string | undefined>): Config {
+  const rawUrl = env.RETITLE_URL?.trim();
+  if (!rawUrl) throw new Error("RETITLE_URL is required (for example https://retitle.example.com)");
+  let u: URL;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    throw new Error(`RETITLE_URL is not a valid URL: "${rawUrl}"`);
+  }
+  if (u.protocol !== "https:") throw new Error("RETITLE_URL must start with https://");
+  if ((u.pathname !== "/" && u.pathname !== "") || u.search || u.hash || u.username) {
+    throw new Error("RETITLE_URL must be an origin only, with no path, query or credentials");
+  }
+  const token = env.RETITLE_TOKEN?.trim();
+  if (!token) throw new Error("RETITLE_TOKEN is required");
+  return {
+    url: u.origin,
+    token,
+    intervalSeconds: intSetting(env, "INTERVAL_SECONDS", 60, 20, 86_400),
+    batch: intSetting(env, "BATCH", 5, 1, 20),
+    idleSeconds: intSetting(env, "IDLE_SECONDS", 60, 1, 86_400),
+    debug: env.DEBUG === "1",
+  };
+}
+
+// ---------------------------------------------------------------- server calls
+
+function retryAfterSeconds(res: Response): number {
+  const raw = res.headers.get("retry-after");
+  const n = raw === null ? NaN : Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_RETRY_SECONDS;
+  return Math.min(Math.ceil(n), 24 * 60 * 60);
+}
+
+/** Map a non-success status shared by both endpoints. Null when the status is not one of them. */
+function mapCommonFailure(res: Response): Failure | null {
+  if (res.status === 401 || res.status === 403) return { kind: "unauthorized" };
+  if (res.status === 429 || res.status === 503) {
+    return { kind: "retry", seconds: retryAfterSeconds(res) };
+  }
+  return null;
+}
+
+function errMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+export async function leaseWanted(cfg: Config, deps: Deps): Promise<LeaseResult> {
+  let res: Response;
+  try {
+    res = await deps.fetchFn(`${cfg.url}/v1/wanted?limit=${cfg.batch}`, {
+      headers: { authorization: `Bearer ${cfg.token}`, accept: "application/json" },
+      signal: AbortSignal.timeout(SERVER_TIMEOUT_MS),
+    });
+  } catch (e) {
+    return { kind: "error", message: errMessage(e) };
+  }
+  const failure = mapCommonFailure(res);
+  if (failure) return failure;
+  if (res.status !== 200) return { kind: "error", message: `HTTP ${res.status}` };
+  let body: unknown;
+  try {
+    body = await res.json();
+  } catch {
+    return { kind: "error", message: "unparseable body" };
+  }
+  const obj = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+  if (!Array.isArray(obj.videos)) return { kind: "error", message: "no videos array" };
+  const videos = obj.videos.filter((v): v is string => typeof v === "string").slice(0, cfg.batch);
+  const retryAfter = typeof obj.retryAfter === "number" ? obj.retryAfter : 0;
+  return { kind: "ok", videos, retryAfter };
+}
+
+export async function supply(cfg: Config, deps: Deps, body: SupplyBody): Promise<SupplyResult> {
+  let res: Response;
+  try {
+    res = await deps.fetchFn(`${cfg.url}/v1/titles`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${cfg.token}`,
+        "content-type": "application/json",
+        accept: "application/json",
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(SERVER_TIMEOUT_MS),
+    });
+  } catch (e) {
+    return { kind: "error", message: errMessage(e) };
+  }
+  const failure = mapCommonFailure(res);
+  if (failure) return failure;
+  if (res.status === 413) return { kind: "too_large" };
+  if (res.status === 400) return { kind: "rejected" };
+  if (res.status !== 200 && res.status !== 202) {
+    return { kind: "error", message: `HTTP ${res.status}` };
+  }
+  let parsed: unknown;
+  try {
+    parsed = await res.json();
+  } catch {
+    return { kind: "error", message: "unparseable body" };
+  }
+  const status = (parsed as { status?: unknown } | null)?.status;
+  if (status === "ok" || status === "none" || status === "need" || status === "pending") {
+    return { kind: "ok", status };
+  }
+  return { kind: "error", message: "unknown status in answer" };
+}
+
+// ---------------------------------------------------------------- building the body
+
+function cut(s: string, max: number): string {
+  // Count code points, so a surrogate pair is never split.
+  const chars = Array.from(s);
+  return chars.length <= max ? s : chars.slice(0, max).join("");
+}
+
+/** Keep every k-th item so the whole list stays covered and the count is at most max. */
+export function thin<T>(items: T[], max: number): T[] {
+  if (items.length <= max) return items;
+  const k = Math.ceil(items.length / max);
+  return items.filter((_, i) => i % k === 0);
+}
+
+/**
+ * The JSON body for step 3. `player` must be an ok or unavailable result; `track` is the chosen
+ * caption track (null when the video has none) and `segments` its transcript.
+ */
+export function buildSupply(
+  videoId: string,
+  player: Extract<PlayerResult, { kind: "ok" } | { kind: "unavailable" }>,
+  track: CaptionTrack | null,
+  segments: TranscriptSegment[],
+  maxSegments: number = MAX_SEGMENTS,
+): SupplyBody {
+  if (player.kind === "unavailable") return { videoId, supply: { unavailable: true } };
+  const info = player.info;
+  const video: Record<string, unknown> = {
+    title: cut(info.title, 300),
+    author: cut(info.author, 300),
+    channelId: info.channelId,
+    lengthSeconds: info.lengthSeconds,
+    viewCount: info.viewCount,
+    keywords: info.keywords.slice(0, 30).map((k) => cut(k, 60)),
+    shortDescription: cut(info.shortDescription, 500),
+    isLive: info.isLive,
+    isLiveContent: info.isLiveContent,
+    isUpcoming: info.isUpcoming,
+    isPrivate: info.isPrivate,
+    musicVideoType: info.musicVideoType,
+  };
+  // Copied faithfully; absent when the response had none (the server then treats it as not public).
+  if (info.isCrawlable !== null) video.isCrawlable = info.isCrawlable;
+  if (!track) return { videoId, supply: { video, track: null, segments: [] } };
+  return {
+    videoId,
+    supply: {
+      video,
+      track: { languageCode: track.languageCode, kind: track.kind },
+      segments: thin(segments, maxSegments).map((s) => [s.tMs, s.text]),
+    },
+  };
+}
+
+// ---------------------------------------------------------------- one video
+
+function fromSupply(r: SupplyResult, ok: Outcome, playerOk: boolean): ProcessResult {
+  switch (r.kind) {
+    case "ok":
+      return { outcome: ok, playerOk };
+    case "unauthorized":
+      return { outcome: "unauthorized", playerOk };
+    case "retry":
+      return { outcome: "retry", playerOk, retrySeconds: r.seconds };
+    case "rejected":
+    case "too_large":
+      return { outcome: "rejected", playerOk };
+    default:
+      return { outcome: "error", playerOk };
+  }
+}
+
+async function supplyBody(
+  cfg: Config,
+  deps: Deps,
+  body: SupplyBody,
+  ok: Outcome,
+): Promise<ProcessResult> {
+  // A 413 (too_large) is dropped: the segment cap keeps bodies well under the limit.
+  return fromSupply(await supply(cfg, deps, body), ok, true);
+}
+
+/** The player says the video is gone or private; any other refusal says nothing about it. */
+export function isGoneOrPrivate(status: string, reason: string): boolean {
+  return status === "ERROR" || /private/i.test(reason);
+}
+
+export async function processVideo(
+  cfg: Config,
+  deps: Deps,
+  videoId: string,
+): Promise<ProcessResult> {
+  const player = await fetchPlayer(videoId, deps.fetchFn);
+  if (player.kind === "bot_check") return { outcome: "bot_check", playerOk: false };
+  if (player.kind === "error") {
+    if (cfg.debug) deps.log({ evt: "player_error", videoId, message: player.message });
+    return { outcome: "error", playerOk: false };
+  }
+  if (player.kind === "unavailable") {
+    // Age, region, members-only, outdated client and rate limits are not facts about the video.
+    if (!isGoneOrPrivate(player.status, player.reason))
+      return { outcome: "skipped", playerOk: true };
+    return supplyBody(cfg, deps, buildSupply(videoId, player, null, []), "unavailable");
+  }
+  // isCrawlable is required by the server: without a boolean, do not supply.
+  if (typeof player.info.isCrawlable !== "boolean") return { outcome: "skipped", playerOk: true };
+  const track = pickTrack(player.info.captionTracks);
+  if (!track) {
+    return supplyBody(cfg, deps, buildSupply(videoId, player, null, []), "no_captions");
+  }
+  const transcript = await fetchTranscript(track, deps.fetchFn);
+  if (transcript.kind === "error") {
+    if (cfg.debug) deps.log({ evt: "transcript_error", videoId, message: transcript.message });
+    // A 429 from the caption host is a request to slow down: treat it like a bot check.
+    if (/\b429\b/.test(transcript.message)) return { outcome: "bot_check", playerOk: false };
+    return { outcome: "error", playerOk: true };
+  }
+  // An empty track is a video with captions but no usable text: report it as having none.
+  const segments = transcript.kind === "ok" ? transcript.segments : [];
+  const usable = transcript.kind === "ok";
+  return supplyBody(
+    cfg,
+    deps,
+    buildSupply(videoId, player, usable ? track : null, segments),
+    usable ? "supplied" : "no_captions",
+  );
+}
+
+// ---------------------------------------------------------------- the loop
+
+export function botBackoffSeconds(streak: number): number {
+  const exp = Math.min(Math.max(streak - 1, 0), 10);
+  return Math.min(BOT_BACKOFF_START_SECONDS * 2 ** exp, BOT_BACKOFF_MAX_SECONDS);
+}
+
+export async function run(
+  cfg: Config,
+  deps: Deps,
+  opts: { maxLoops?: number } = {},
+): Promise<void> {
+  const maxLoops = opts.maxLoops ?? Infinity;
+  const stopped = () => deps.shouldStop?.() === true;
+  const nap = async (seconds: number) => {
+    try {
+      await deps.sleep(Math.round(seconds * 1000));
+    } catch (e) {
+      deps.log({ evt: "sleep_error", message: errMessage(e) });
+    }
+  };
+  let botStreak = 0;
+  deps.log({
+    evt: "start",
+    intervalSeconds: cfg.intervalSeconds,
+    batch: cfg.batch,
+    idleSeconds: cfg.idleSeconds,
+  });
+
+  for (let loop = 0; loop < maxLoops && !stopped(); loop++) {
+    try {
+      const t0 = deps.now();
+      const lease = await leaseWanted(cfg, deps);
+      if (lease.kind === "unauthorized") {
+        deps.log({ evt: "unauthorized", where: "wanted", sleepSeconds: AUTH_SLEEP_SECONDS });
+        await nap(AUTH_SLEEP_SECONDS);
+        continue;
+      }
+      if (lease.kind === "retry") {
+        deps.log({ evt: "lease_retry", sleepSeconds: lease.seconds });
+        await nap(lease.seconds);
+        continue;
+      }
+      if (lease.kind === "error") {
+        deps.log({ evt: "lease_error", message: lease.message, sleepSeconds: cfg.idleSeconds });
+        await nap(cfg.idleSeconds);
+        continue;
+      }
+      if (lease.videos.length === 0) {
+        const wait = Math.min(
+          Math.max(cfg.idleSeconds, lease.retryAfter - deps.now() / 1000),
+          MAX_IDLE_SECONDS,
+        );
+        deps.log({ evt: "idle", sleepSeconds: Math.round(wait) });
+        await nap(wait);
+        continue;
+      }
+
+      deps.log({ evt: "leased", count: lease.videos.length });
+      let supplied = 0;
+      for (const id of lease.videos) {
+        if (stopped()) break;
+        const v0 = deps.now();
+        const r = await processVideo(cfg, deps, id);
+        const line: Record<string, unknown> = {
+          evt: "video",
+          outcome: r.outcome,
+          ms: deps.now() - v0,
+        };
+        if (cfg.debug) line.videoId = id;
+        deps.log(line);
+        if (r.playerOk) botStreak = 0;
+        if (
+          r.outcome === "supplied" ||
+          r.outcome === "unavailable" ||
+          r.outcome === "no_captions"
+        ) {
+          supplied++;
+        }
+
+        if (r.outcome === "bot_check") {
+          botStreak++;
+          const s = botBackoffSeconds(botStreak);
+          deps.log({ evt: "bot_check", streak: botStreak, sleepSeconds: s });
+          await nap(s);
+          break;
+        }
+        if (r.outcome === "unauthorized") {
+          deps.log({ evt: "unauthorized", where: "titles", sleepSeconds: AUTH_SLEEP_SECONDS });
+          await nap(AUTH_SLEEP_SECONDS);
+          break;
+        }
+        if (r.outcome === "retry") {
+          const s = r.retrySeconds ?? DEFAULT_RETRY_SECONDS;
+          deps.log({ evt: "server_retry", sleepSeconds: s });
+          await nap(s);
+          break;
+        }
+        // One YouTube video per interval, whatever happened to it.
+        await nap(cfg.intervalSeconds);
+      }
+      deps.log({ evt: "batch_done", leased: lease.videos.length, supplied, ms: deps.now() - t0 });
+    } catch (e) {
+      deps.log({ evt: "loop_error", message: errMessage(e) });
+      await nap(cfg.idleSeconds);
+    }
+  }
+  deps.log({ evt: "stop" });
+}

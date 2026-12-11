@@ -1,0 +1,567 @@
+import { readFileSync } from "node:fs";
+
+import { describe, expect, it } from "vitest";
+
+import {
+  buildSupply,
+  botBackoffSeconds,
+  leaseWanted,
+  processVideo,
+  readConfig,
+  run,
+  supply,
+  thin,
+  type Config,
+  type Deps,
+} from "../../../fetcher/lib.ts";
+import type { PlayerResult } from "../../../src/types.ts";
+
+function fixture(name: string): string {
+  return readFileSync(new URL(`../../fixtures/${name}`, import.meta.url).pathname, "utf8");
+}
+
+const BOT = JSON.stringify({
+  playabilityStatus: {
+    status: "LOGIN_REQUIRED",
+    reason: `Sign in to confirm you${String.fromCharCode(0x2019)}re not a bot`,
+  },
+});
+
+const cfg: Config = {
+  url: "https://retitle.example.com",
+  token: "tok",
+  intervalSeconds: 60,
+  batch: 5,
+  idleSeconds: 60,
+  debug: false,
+};
+
+type Handler = (url: string, init?: RequestInit) => Response | Promise<Response>;
+
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  const text = typeof body === "string" ? body : JSON.stringify(body);
+  return new Response(text, { status, headers });
+}
+
+interface Env {
+  deps: Deps;
+  sleeps: number[];
+  logs: Record<string, unknown>[];
+  calls: { url: string; init?: RequestInit }[];
+  posted: () => Record<string, unknown>[];
+}
+
+/** Routes by URL: server wanted, server titles, YouTube player, YouTube captions. */
+function makeEnv(
+  routes: { wanted?: Handler; titles?: Handler; player?: Handler; captions?: Handler },
+  nowMs = 1_000_000,
+): Env {
+  const calls: Env["calls"] = [];
+  const sleeps: number[] = [];
+  const logs: Record<string, unknown>[] = [];
+  const fetchFn = async (url: string, init?: RequestInit): Promise<Response> => {
+    calls.push({ url, init });
+    let h: Handler | undefined;
+    if (url.startsWith("https://retitle.example.com/v1/wanted")) h = routes.wanted;
+    else if (url.startsWith("https://retitle.example.com/v1/titles")) h = routes.titles;
+    else if (url.includes("/youtubei/")) h = routes.player;
+    else if (url.includes("timedtext")) h = routes.captions;
+    if (!h) throw new Error(`unexpected request to ${url}`);
+    return h(url, init);
+  };
+  return {
+    deps: {
+      fetchFn,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      now: () => nowMs,
+      log: (l) => logs.push(l),
+    },
+    sleeps,
+    logs,
+    calls,
+    posted: () =>
+      calls
+        .filter((c) => c.url.includes("/v1/titles"))
+        .map((c) => JSON.parse(String(c.init?.body)) as Record<string, unknown>),
+  };
+}
+
+const okTitles: Handler = () => json({ status: "ok", title: "x" });
+
+describe("readConfig", () => {
+  const base = { RETITLE_URL: "https://retitle.example.com/", RETITLE_TOKEN: "t" };
+  it("applies defaults and strips the trailing slash", () => {
+    expect(readConfig(base)).toEqual({
+      url: "https://retitle.example.com",
+      token: "t",
+      intervalSeconds: 60,
+      batch: 5,
+      idleSeconds: 60,
+      debug: false,
+    });
+  });
+  it("reads every setting", () => {
+    const c = readConfig({
+      ...base,
+      INTERVAL_SECONDS: "20",
+      BATCH: "20",
+      IDLE_SECONDS: "5",
+      DEBUG: "1",
+    });
+    expect(c).toMatchObject({ intervalSeconds: 20, batch: 20, idleSeconds: 5, debug: true });
+  });
+  it("rejects missing and invalid values", () => {
+    expect(() => readConfig({ RETITLE_TOKEN: "t" })).toThrow(/RETITLE_URL/);
+    expect(() => readConfig({ RETITLE_URL: "https://x.example" })).toThrow(/RETITLE_TOKEN/);
+    expect(() => readConfig({ ...base, RETITLE_URL: "http://x.example" })).toThrow(/https/);
+    expect(() => readConfig({ ...base, RETITLE_URL: "nonsense" })).toThrow(/valid URL/);
+    expect(() => readConfig({ ...base, RETITLE_URL: "https://x.example/api" })).toThrow(/origin/);
+    expect(() => readConfig({ ...base, INTERVAL_SECONDS: "19" })).toThrow(/INTERVAL_SECONDS/);
+    expect(() => readConfig({ ...base, INTERVAL_SECONDS: "abc" })).toThrow(/INTERVAL_SECONDS/);
+    expect(() => readConfig({ ...base, BATCH: "0" })).toThrow(/BATCH/);
+    expect(() => readConfig({ ...base, BATCH: "21" })).toThrow(/BATCH/);
+    expect(() => readConfig({ ...base, IDLE_SECONDS: "1.5" })).toThrow(/IDLE_SECONDS/);
+  });
+});
+
+describe("thin", () => {
+  it("leaves short lists alone and keeps every k-th item of long ones", () => {
+    expect(thin([1, 2, 3], 5)).toEqual([1, 2, 3]);
+    const long = Array.from({ length: 45_000 }, (_, i) => i);
+    const out = thin(long, 12_000);
+    expect(out.length).toBeLessThanOrEqual(12_000);
+    expect(out[0]).toBe(0);
+    expect(out[1]).toBe(4);
+    expect(out.at(-1)).toBeGreaterThan(44_990);
+  });
+});
+
+describe("buildSupply", () => {
+  const info = {
+    videoId: "MMzDZi_nZFo",
+    title: "T".repeat(400),
+    author: "A".repeat(400),
+    channelId: "UC1",
+    lengthSeconds: 100,
+    viewCount: null,
+    keywords: Array.from({ length: 40 }, (_, i) => `k${i}${"x".repeat(80)}`),
+    shortDescription: "d".repeat(900),
+    isLive: false,
+    isLiveContent: true,
+    isUpcoming: false,
+    isPrivate: false,
+    isCrawlable: true as boolean | null,
+    musicVideoType: null,
+    captionTracks: [],
+  };
+  const ok = (over: Partial<typeof info> = {}): PlayerResult => ({
+    kind: "ok",
+    client: "IOS",
+    info: { ...info, ...over },
+  });
+  const track = { baseUrl: "https://x", languageCode: "en", kind: "asr" as const };
+
+  it("builds the normal form with truncated fields", () => {
+    const b = buildSupply("MMzDZi_nZFo", ok() as never, track, [
+      { tMs: 0, text: "a" },
+      { tMs: 1500, text: "b" },
+    ]);
+    const s = b.supply as { video: Record<string, unknown>; track: unknown; segments: unknown };
+    expect(b.videoId).toBe("MMzDZi_nZFo");
+    expect(s.video.title).toHaveLength(300);
+    expect(s.video.author).toHaveLength(300);
+    expect(s.video.shortDescription).toHaveLength(500);
+    expect(s.video.keywords).toHaveLength(30);
+    expect((s.video.keywords as string[])[0]).toHaveLength(60);
+    expect(s.video.viewCount).toBeNull();
+    expect(s.video.isCrawlable).toBe(true);
+    expect(s.video.isLiveContent).toBe(true);
+    expect(s.video).not.toHaveProperty("captionTracks");
+    expect(s.track).toEqual({ languageCode: "en", kind: "asr" });
+    expect(s.segments).toEqual([
+      [0, "a"],
+      [1500, "b"],
+    ]);
+  });
+  it("copies musicVideoType, string or null", () => {
+    const v = (over: Partial<typeof info>) =>
+      buildSupply("MMzDZi_nZFo", ok(over) as never, null, []).supply.video as Record<
+        string,
+        unknown
+      >;
+    expect(v({ musicVideoType: "MUSIC_VIDEO_TYPE_OMV" as never }).musicVideoType).toBe(
+      "MUSIC_VIDEO_TYPE_OMV",
+    );
+    expect(v({}).musicVideoType).toBeNull();
+  });
+  it("omits isCrawlable when the response had none", () => {
+    const b = buildSupply("MMzDZi_nZFo", ok({ isCrawlable: null }) as never, track, []);
+    expect(b.supply.video).not.toHaveProperty("isCrawlable");
+  });
+  it("sends the no-caption form", () => {
+    const b = buildSupply("MMzDZi_nZFo", ok() as never, null, []);
+    expect(b.supply).toMatchObject({ track: null, segments: [] });
+  });
+  it("sends only unavailable for a refused video", () => {
+    const b = buildSupply(
+      "MMzDZi_nZFo",
+      { kind: "unavailable", status: "ERROR", reason: "x" },
+      null,
+      [],
+    );
+    expect(b).toEqual({ videoId: "MMzDZi_nZFo", supply: { unavailable: true } });
+  });
+  it("thins to at most 12000 segments", () => {
+    const segs = Array.from({ length: 50_001 }, (_, i) => ({ tMs: i, text: `s${i}` }));
+    const b = buildSupply("MMzDZi_nZFo", ok() as never, track, segs);
+    const out = b.supply.segments as [number, string][];
+    expect(out.length).toBeLessThanOrEqual(12_000);
+    expect(out[0]).toEqual([0, "s0"]);
+    expect(out[1]?.[0]).toBe(5);
+  });
+});
+
+describe("leaseWanted", () => {
+  it("returns the videos and sends the token and limit", async () => {
+    const env = makeEnv({ wanted: () => json({ videos: ["a", "b"], retryAfter: 1_700_000_000 }) });
+    const r = await leaseWanted(cfg, env.deps);
+    expect(r).toEqual({ kind: "ok", videos: ["a", "b"], retryAfter: 1_700_000_000 });
+    expect(env.calls[0]?.url).toBe("https://retitle.example.com/v1/wanted?limit=5");
+    expect((env.calls[0]?.init?.headers as Record<string, string>).authorization).toBe(
+      "Bearer tok",
+    );
+  });
+  it.each([401, 403])("maps %i to unauthorized", async (status) => {
+    const env = makeEnv({ wanted: () => json({ error: "x" }, status) });
+    expect(await leaseWanted(cfg, env.deps)).toEqual({ kind: "unauthorized" });
+  });
+  it("honours Retry-After on 429 and 503, defaulting to 5 minutes", async () => {
+    let n = 0;
+    const env = makeEnv({
+      wanted: () => (++n === 1 ? json({}, 429, { "retry-after": "42" }) : json({}, 503)),
+    });
+    expect(await leaseWanted(cfg, env.deps)).toEqual({ kind: "retry", seconds: 42 });
+    expect(await leaseWanted(cfg, env.deps)).toEqual({ kind: "retry", seconds: 300 });
+  });
+  it("reports other failures as errors", async () => {
+    expect((await leaseWanted(cfg, makeEnv({ wanted: () => json({}, 500) }).deps)).kind).toBe(
+      "error",
+    );
+    expect((await leaseWanted(cfg, makeEnv({ wanted: () => json("nope") }).deps)).kind).toBe(
+      "error",
+    );
+    expect((await leaseWanted(cfg, makeEnv({ wanted: () => json({ x: 1 }) }).deps)).kind).toBe(
+      "error",
+    );
+    const boom = makeEnv({
+      wanted: () => {
+        throw new Error("offline");
+      },
+    });
+    expect(await leaseWanted(cfg, boom.deps)).toEqual({ kind: "error", message: "offline" });
+  });
+});
+
+describe("supply", () => {
+  const body = { videoId: "MMzDZi_nZFo", supply: { unavailable: true } };
+  it.each(["ok", "none", "need", "pending"])("parses status %s", async (status) => {
+    const env = makeEnv({ titles: () => json({ status }, status === "pending" ? 202 : 200) });
+    expect(await supply(cfg, env.deps, body)).toEqual({ kind: "ok", status });
+    expect(env.calls[0]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(env.calls[0]?.init?.body))).toEqual(body);
+  });
+  it("maps failures", async () => {
+    const one = (status: number, h: Record<string, string> = {}) =>
+      supply(cfg, makeEnv({ titles: () => json({}, status, h) }).deps, body);
+    expect(await one(401)).toEqual({ kind: "unauthorized" });
+    expect(await one(403)).toEqual({ kind: "unauthorized" });
+    expect(await one(413)).toEqual({ kind: "too_large" });
+    expect(await one(400)).toEqual({ kind: "rejected" });
+    expect(await one(429, { "retry-after": "7" })).toEqual({ kind: "retry", seconds: 7 });
+    expect(await one(503)).toEqual({ kind: "retry", seconds: 300 });
+    expect((await one(500)).kind).toBe("error");
+  });
+  it("rejects an answer with an unknown status", async () => {
+    const env = makeEnv({ titles: () => json({ status: "weird" }) });
+    expect((await supply(cfg, env.deps, body)).kind).toBe("error");
+  });
+});
+
+describe("processVideo", () => {
+  const id = "MMzDZi_nZFo";
+  it("supplies the video and its transcript", async () => {
+    const env = makeEnv({
+      player: () => json(fixture("player-asr-and-manual.json")),
+      captions: () => json(fixture("json3-asr-and-manual.json")),
+      titles: okTitles,
+    });
+    const r = await processVideo(cfg, env.deps, id);
+    expect(r).toEqual({ outcome: "supplied", playerOk: true });
+    const [posted] = env.posted();
+    const s = posted?.supply as { track: unknown; segments: unknown[]; video: { title: string } };
+    expect(posted?.videoId).toBe(id);
+    expect(s.track).toEqual({ languageCode: "en", kind: "manual" });
+    expect(s.segments.length).toBeGreaterThan(3);
+    expect(s.video.title).not.toBe("");
+  });
+  it("supplies the no-caption form when there is no track", async () => {
+    const env = makeEnv({
+      player: () => json(fixture("player-no-captions.json")),
+      titles: okTitles,
+    });
+    const r = await processVideo(cfg, env.deps, "4pNhtYrmY68");
+    expect(r).toEqual({ outcome: "no_captions", playerOk: true });
+    expect(env.posted()[0]?.supply).toMatchObject({ track: null, segments: [] });
+    expect(env.calls.some((c) => c.url.includes("timedtext"))).toBe(false);
+  });
+  it("supplies unavailable for a refused video", async () => {
+    const env = makeEnv({
+      player: () => json(fixture("player-nonexistent.json")),
+      titles: okTitles,
+    });
+    const r = await processVideo(cfg, env.deps, "AAAAAAAAAAA");
+    expect(r).toEqual({ outcome: "unavailable", playerOk: true });
+    expect(env.posted()[0]).toEqual({ videoId: "AAAAAAAAAAA", supply: { unavailable: true } });
+  });
+  it("returns bot_check without supplying", async () => {
+    const env = makeEnv({ player: () => json(BOT), titles: okTitles });
+    expect(await processVideo(cfg, env.deps, id)).toEqual({
+      outcome: "bot_check",
+      playerOk: false,
+    });
+    expect(env.posted()).toHaveLength(0);
+  });
+  it("returns error without supplying when the player fails", async () => {
+    const env = makeEnv({ player: () => json({}, 500), titles: okTitles });
+    expect((await processVideo(cfg, env.deps, id)).outcome).toBe("error");
+    expect(env.posted()).toHaveLength(0);
+  });
+  it("returns error without supplying when the transcript fails", async () => {
+    const env = makeEnv({
+      player: () => json(fixture("player-asr-and-manual.json")),
+      captions: () => json("", 500),
+      titles: okTitles,
+    });
+    expect(await processVideo(cfg, env.deps, id)).toEqual({ outcome: "error", playerOk: true });
+    expect(env.posted()).toHaveLength(0);
+  });
+  it("backs off when the caption host answers 429", async () => {
+    const env = makeEnv({
+      player: () => json(fixture("player-asr-and-manual.json")),
+      captions: () => json("", 429),
+      titles: okTitles,
+    });
+    expect((await processVideo(cfg, env.deps, id)).outcome).toBe("bot_check");
+    expect(env.posted()).toHaveLength(0);
+  });
+  it("reports server refusals", async () => {
+    const mk = (status: number) =>
+      makeEnv({
+        player: () => json(fixture("player-no-captions.json")),
+        titles: () => json({}, status, { "retry-after": "9" }),
+      });
+    expect((await processVideo(cfg, mk(401).deps, id)).outcome).toBe("unauthorized");
+    expect((await processVideo(cfg, mk(400).deps, id)).outcome).toBe("rejected");
+    expect(await processVideo(cfg, mk(429).deps, id)).toEqual({
+      outcome: "retry",
+      playerOk: true,
+      retrySeconds: 9,
+    });
+  });
+  it("drops the video on a 413 and does not retry", async () => {
+    const env = makeEnv({
+      player: () => json(fixture("player-asr-and-manual.json")),
+      captions: () => json(fixture("json3-asr-and-manual.json")),
+      titles: () => json({ error: "too_large" }, 413),
+    });
+    expect(await processVideo(cfg, env.deps, id)).toEqual({ outcome: "rejected", playerOk: true });
+    expect(env.posted()).toHaveLength(1);
+  });
+  it("skips a refusal that says nothing about the video", async () => {
+    const refusal = (status: string, reason: string) =>
+      makeEnv({
+        player: () => json({ playabilityStatus: { status, reason } }),
+        titles: okTitles,
+      });
+    for (const [status, reason] of [
+      ["LOGIN_REQUIRED", "Sign in to confirm your age"],
+      ["UNPLAYABLE", "The uploader has not made this video available in your country"],
+      ["LOGIN_REQUIRED", "This video may be inappropriate for some users."],
+    ] as const) {
+      const env = refusal(status, reason);
+      expect(await processVideo(cfg, env.deps, id)).toEqual({ outcome: "skipped", playerOk: true });
+      expect(env.posted()).toHaveLength(0);
+    }
+  });
+  it("supplies unavailable when the reason says the video is private", async () => {
+    const env = makeEnv({
+      player: () =>
+        json({ playabilityStatus: { status: "LOGIN_REQUIRED", reason: "This video is private" } }),
+      titles: okTitles,
+    });
+    expect((await processVideo(cfg, env.deps, id)).outcome).toBe("unavailable");
+    expect(env.posted()[0]?.supply).toEqual({ unavailable: true });
+  });
+  it("skips a video whose response has no isCrawlable", async () => {
+    const body = JSON.parse(fixture("player-no-captions.json")) as {
+      videoDetails: Record<string, unknown>;
+    };
+    delete body.videoDetails.isCrawlable;
+    const env = makeEnv({ player: () => json(body), titles: okTitles });
+    expect(await processVideo(cfg, env.deps, "4pNhtYrmY68")).toEqual({
+      outcome: "skipped",
+      playerOk: true,
+    });
+    expect(env.posted()).toHaveLength(0);
+  });
+  it("does not log the video id unless debugging", async () => {
+    const env = makeEnv({ player: () => json({}, 500) });
+    await processVideo(cfg, env.deps, id);
+    expect(JSON.stringify(env.logs)).not.toContain(id);
+    const dbg = makeEnv({ player: () => json({}, 500) });
+    await processVideo({ ...cfg, debug: true }, dbg.deps, id);
+    expect(JSON.stringify(dbg.logs)).toContain(id);
+  });
+});
+
+describe("botBackoffSeconds", () => {
+  it("starts at 30 minutes, doubles, and stops at 6 hours", () => {
+    expect([1, 2, 3, 4, 5, 6, 50].map(botBackoffSeconds)).toEqual([
+      1800, 3600, 7200, 14400, 21600, 21600, 21600,
+    ]);
+  });
+});
+
+describe("run", () => {
+  const ids = ["MMzDZi_nZFo", "4pNhtYrmY68"];
+  const wantedWith =
+    (videos: string[], retryAfter = 0): Handler =>
+    () =>
+      json({ videos, retryAfter });
+
+  it("sleeps one interval after each video", async () => {
+    const env = makeEnv({
+      wanted: wantedWith(ids),
+      player: () => json(fixture("player-no-captions.json")),
+      titles: okTitles,
+    });
+    await run(cfg, env.deps, { maxLoops: 1 });
+    expect(env.sleeps).toEqual([60_000, 60_000]);
+    expect(env.logs.filter((l) => l.evt === "video")).toHaveLength(2);
+    expect(JSON.stringify(env.logs)).not.toContain(ids[0]);
+    expect(env.logs.at(-1)).toEqual({ evt: "stop" });
+  });
+
+  it("sleeps until retryAfter on an empty queue, but at least IDLE_SECONDS", async () => {
+    const now = 1_000_000; // ms -> 1000 s
+    const far = makeEnv({ wanted: wantedWith([], 1000 + 300) }, now);
+    await run(cfg, far.deps, { maxLoops: 1 });
+    expect(far.sleeps).toEqual([300_000]);
+    const near = makeEnv({ wanted: wantedWith([], 1000 + 5) }, now);
+    await run(cfg, near.deps, { maxLoops: 1 });
+    expect(near.sleeps).toEqual([60_000]);
+    const past = makeEnv({ wanted: wantedWith([], 0) }, now);
+    await run(cfg, past.deps, { maxLoops: 1 });
+    expect(past.sleeps).toEqual([60_000]);
+  });
+
+  it("backs off on bot checks: doubles, drops the batch, resets after a good read", async () => {
+    // fetchPlayer tries several clients per video; count videos by the first client's requests.
+    const script = [true, true, false, true];
+    let video = -1;
+    let firstClient: string | null = null;
+    let botThisVideo = false;
+    const env = makeEnv({
+      wanted: wantedWith(ids),
+      player: (_url, init) => {
+        const client = (
+          JSON.parse(String(init?.body)) as { context: { client: { clientName: string } } }
+        ).context.client.clientName;
+        firstClient ??= client;
+        if (client === firstClient) botThisVideo = script[++video] ?? false;
+        return botThisVideo ? json(BOT) : json(fixture("player-no-captions.json"));
+      },
+      titles: okTitles,
+    });
+    await run(cfg, env.deps, { maxLoops: 3 });
+    // Two bot checks double the wait. Then one good video resets it, so the next bot check in
+    // the same batch starts again from 30 minutes (without the reset it would be 2 hours).
+    expect(env.sleeps).toEqual([1_800_000, 3_600_000, 60_000, 1_800_000]);
+    expect(env.posted()).toHaveLength(1);
+  });
+
+  it("caps the bot-check sleep at 6 hours", async () => {
+    const env = makeEnv({ wanted: wantedWith(ids), player: () => json(BOT) });
+    await run(cfg, env.deps, { maxLoops: 8 });
+    expect(env.sleeps.at(-1)).toBe(21_600_000);
+    expect(env.sleeps).toEqual([
+      1_800_000, 3_600_000, 7_200_000, 14_400_000, 21_600_000, 21_600_000, 21_600_000, 21_600_000,
+    ]);
+  });
+
+  it("sleeps 10 minutes on an auth failure and keeps going", async () => {
+    let n = 0;
+    const env = makeEnv({
+      wanted: () => (++n < 3 ? json({}, 401) : json({ videos: [], retryAfter: 0 })),
+    });
+    await run(cfg, env.deps, { maxLoops: 3 });
+    expect(env.sleeps).toEqual([600_000, 600_000, 60_000]);
+  });
+
+  it("sleeps 10 minutes when supplying is refused", async () => {
+    const env = makeEnv({
+      wanted: wantedWith(ids),
+      player: () => json(fixture("player-no-captions.json")),
+      titles: () => json({}, 403),
+    });
+    await run(cfg, env.deps, { maxLoops: 1 });
+    expect(env.sleeps).toEqual([600_000]);
+  });
+
+  it("honours Retry-After from the server", async () => {
+    const env = makeEnv({ wanted: () => json({}, 429, { "retry-after": "90" }) });
+    await run(cfg, env.deps, { maxLoops: 1 });
+    expect(env.sleeps).toEqual([90_000]);
+  });
+
+  it("sleeps IDLE_SECONDS after other lease failures", async () => {
+    const env = makeEnv({ wanted: () => json({}, 500) });
+    await run(cfg, env.deps, { maxLoops: 1 });
+    expect(env.sleeps).toEqual([60_000]);
+  });
+
+  it("still paces after a failed video and never throws", async () => {
+    const env = makeEnv({
+      wanted: wantedWith(ids),
+      player: () => {
+        throw new Error("network down");
+      },
+    });
+    // fetchPlayer swallows the error; a broken log function must not escape either.
+    let bad = 0;
+    env.deps.log = () => {
+      if (bad++ === 1) throw new Error("log failed");
+    };
+    await expect(run(cfg, env.deps, { maxLoops: 2 })).resolves.toBeUndefined();
+    expect(env.sleeps.length).toBeGreaterThan(0);
+  });
+
+  it("stops between videos when asked", async () => {
+    let stop = false;
+    const env = makeEnv({
+      wanted: wantedWith(ids),
+      player: () => json(fixture("player-no-captions.json")),
+      titles: okTitles,
+    });
+    env.deps.shouldStop = () => stop;
+    env.deps.sleep = async (ms) => {
+      env.sleeps.push(ms);
+      stop = true;
+    };
+    await run(cfg, env.deps);
+    expect(env.posted()).toHaveLength(1);
+    expect(env.sleeps).toEqual([60_000]);
+  });
+});
