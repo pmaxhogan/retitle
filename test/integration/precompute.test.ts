@@ -10,6 +10,9 @@ import { fakeYouTube } from "../unit/core/fakes.ts";
 import { call, dumpStore, env, get, harness, newToken, NOW, send, store } from "./helpers.ts";
 
 const DAY = 86400;
+const HOUR = 3600;
+const day = (t: number): number => t - (t % DAY);
+const hour = (t: number): number => t - (t % HOUR);
 const CH = "UCabcdefghijklmnopqrstuv";
 const CH2 = "UCzyxwvutsrqponmlkjihgfe";
 const CH3 = "UC0123456789012345678901";
@@ -157,8 +160,8 @@ describe("store: channels", () => {
     ).toEqual([
       {
         source: "manual",
-        added_at: NOW,
-        last_seen_at: NOW,
+        added_at: day(NOW),
+        last_seen_at: day(NOW),
         hub_requested_at: 0,
         hub_lease_until: 0,
         hub_gone: 0,
@@ -173,9 +176,21 @@ describe("store: channels", () => {
     await add([CH2], "api", NOW + 10);
     await add([CH2], "manual", NOW + 20);
     await add([CH], "api", NOW + 30);
-    expect(await rows("SELECT channel_id, source, last_seen_at FROM channels ORDER BY 1")).toEqual([
-      { channel_id: CH, source: "manual", last_seen_at: NOW + 30 },
-      { channel_id: CH2, source: "manual", last_seen_at: NOW + 20 },
+    expect(await rows("SELECT channel_id, source FROM channels ORDER BY 1")).toEqual([
+      { channel_id: CH, source: "manual" },
+      { channel_id: CH2, source: "manual" },
+    ]);
+  });
+
+  it("stores channel dates to the day only, and a re-list moves last_seen_at a day at a time", async () => {
+    await add([CH], "api", NOW);
+    await add([CH], "api", NOW + 10);
+    expect(await rows("SELECT added_at, last_seen_at FROM channels")).toEqual([
+      { added_at: day(NOW), last_seen_at: day(NOW) },
+    ]);
+    await add([CH], "api", NOW + 2 * DAY);
+    expect(await rows("SELECT added_at, last_seen_at FROM channels")).toEqual([
+      { added_at: day(NOW), last_seen_at: day(NOW + 2 * DAY) },
     ]);
   });
 
@@ -325,11 +340,11 @@ describe("store: google tokens", () => {
     await store().markGooglePulled("g1", NOW, false);
     await store().markGooglePulled("g1", NOW, false);
     expect(await rows("SELECT fails, last_pull_at FROM google_tokens")).toEqual([
-      { fails: 2, last_pull_at: NOW },
+      { fails: 2, last_pull_at: hour(NOW) },
     ]);
     await store().markGooglePulled("g1", NOW + 1, true);
     expect(await rows("SELECT fails, last_pull_at, last_ok_at FROM google_tokens")).toEqual([
-      { fails: 0, last_pull_at: NOW + 1, last_ok_at: NOW + 1 },
+      { fails: 0, last_pull_at: hour(NOW + 1), last_ok_at: hour(NOW + 1) },
     ]);
     for (let i = 0; i < 13; i++) await store().markGooglePulled("g1", NOW + 2 + i, false);
     expect(await rows("SELECT id FROM google_tokens")).toHaveLength(1);
@@ -349,6 +364,23 @@ describe("store: google tokens", () => {
       "SELECT name FROM pragma_table_info('channels')",
     );
     expect(channelColumns.map((c) => c.name)).not.toContain("token_id");
+  });
+
+  it("writes no timestamp that a token row and a channel row written together share", async () => {
+    // The Google callback saves the token and adds its channels with the same clock reading.
+    const at = NOW + 1234;
+    await store().saveGoogleToken({ id: "g1", enc: "e", manageHash: "m", now: at });
+    await store().addChannels([CH], "api", at);
+    await store().markGooglePulled("g1", at, true);
+    const token = (await rows<Record<string, number>>("SELECT * FROM google_tokens"))[0]!;
+    const channel = (await rows<Record<string, number>>("SELECT * FROM channels"))[0]!;
+    const tokenTimes = [token["created_at"], token["last_pull_at"], token["last_ok_at"]];
+    const channelTimes = [channel["added_at"], channel["last_seen_at"], channel["next_poll_at"]];
+    // next_poll_at is exact by design (it is the poll schedule); the stored dates must not match it.
+    expect(tokenTimes.every((t) => t === hour(at))).toBe(true);
+    expect(channelTimes.slice(0, 2).every((t) => t === day(at))).toBe(true);
+    for (const t of tokenTimes) expect(channelTimes.slice(0, 2)).not.toContain(t);
+    expect(tokenTimes).not.toContain(at);
   });
 });
 
@@ -834,7 +866,7 @@ describe("tick: Google subscriptions", () => {
     const refresh = net.seen.find((s) => s.url === "https://oauth2.googleapis.com/token");
     expect(new URLSearchParams(refresh?.body).get("refresh_token")).toBe("refresh-1");
     expect(await rows("SELECT fails, last_pull_at, last_ok_at FROM google_tokens")).toEqual([
-      { fails: 0, last_pull_at: NOW, last_ok_at: NOW },
+      { fails: 0, last_pull_at: hour(NOW), last_ok_at: hour(NOW) },
     ]);
     await runTick(withGoogle, h.deps, NOW + 60);
     expect(net.seen.filter((s) => s.url === "https://oauth2.googleapis.com/token")).toHaveLength(1);

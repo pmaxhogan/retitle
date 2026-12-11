@@ -32,7 +32,9 @@
     "GEN_PER_TOKEN_PER_DAY": "2000",
     "READS_PER_TOKEN_PER_MIN": "600",
     "PUBLIC_GEN_PER_ADDRESS_PER_DAY": "40",
-    "DAILY_GEN_BUDGET": "20000",
+    // Most titles generated per UTC day, across everyone. This is the spending cap:
+    // a title costs roughly a tenth of a cent on the default models.
+    "DAILY_GEN_BUDGET": "3000",
     "YT_FETCH_PER_MIN": "6",
     // Videos the server could not read itself, waiting for a fetcher or the next tick.
     "WANTED_MAX": "5000",

@@ -32,6 +32,10 @@ import type {
 
 const MINUTE = 60;
 const DAY = 86400;
+const HOUR = 3600;
+
+/** Coarse stamps keep a channel row from being matched to a token row written in the same call. */
+const floorTo = (t: number, span: number): number => t - (t % span);
 /** A pending row older than this belongs to a generation that died; anyone may take over. */
 const PENDING_TTL = 60;
 const INFLIGHT_RETRY = 10;
@@ -515,6 +519,7 @@ export class Store extends DurableObject<Env> {
     let total = count(sql, "channels");
     let added = 0;
     let dropped = 0;
+    const seen = floorTo(now, DAY);
     for (const id of new Set(ids)) {
       if (!CHANNEL_ID.test(id)) continue;
       const known = sql.exec("SELECT 1 FROM channels WHERE channel_id = ?", id).toArray().length;
@@ -522,7 +527,7 @@ export class Store extends DurableObject<Env> {
         sql.exec(
           `UPDATE channels SET last_seen_at = ?, source = CASE WHEN ? = 'manual' THEN 'manual' ELSE source END
            WHERE channel_id = ?`,
-          now,
+          seen,
           source,
           id,
         );
@@ -533,8 +538,8 @@ export class Store extends DurableObject<Env> {
           "INSERT INTO channels (channel_id, source, added_at, last_seen_at, next_poll_at) VALUES (?, ?, ?, ?, ?)",
           id,
           source,
-          now,
-          now,
+          seen,
+          seen,
           now,
         );
         total++;
@@ -647,15 +652,16 @@ export class Store extends DurableObject<Env> {
     manageHash: string;
     now: number;
   }): Promise<void> {
+    const hour = floorTo(row.now, HOUR);
     this.ctx.storage.sql.exec(
       `INSERT INTO google_tokens (id, enc, manage_hash, created_at, last_pull_at, last_ok_at)
        VALUES (?, ?, ?, ?, ?, ?)`,
       row.id,
       row.enc,
       row.manageHash,
-      row.now,
-      row.now,
-      row.now,
+      hour,
+      hour,
+      hour,
     );
   }
 
@@ -672,16 +678,17 @@ export class Store extends DurableObject<Env> {
   /** A failed pull is retried next day; after two weeks of failures the token is dropped. */
   async markGooglePulled(id: string, now: number, ok: boolean): Promise<void> {
     const sql = this.ctx.storage.sql;
+    const hour = floorTo(now, HOUR);
     if (ok) {
       sql.exec(
         "UPDATE google_tokens SET last_pull_at = ?, last_ok_at = ?, fails = 0 WHERE id = ?",
-        now,
-        now,
+        hour,
+        hour,
         id,
       );
       return;
     }
-    sql.exec("UPDATE google_tokens SET last_pull_at = ?, fails = fails + 1 WHERE id = ?", now, id);
+    sql.exec("UPDATE google_tokens SET last_pull_at = ?, fails = fails + 1 WHERE id = ?", hour, id);
     sql.exec("DELETE FROM google_tokens WHERE id = ? AND fails >= ?", id, GOOGLE_MAX_FAILS);
   }
 
