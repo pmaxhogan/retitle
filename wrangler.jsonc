@@ -1,0 +1,42 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "retitle",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "retitle.maxhogan.dev", "custom_domain": true }],
+  "observability": {
+    "enabled": true,
+    // No per-request records: they carry the caller's address and headers.
+    "logs": { "invocation_logs": false },
+  },
+  "ai": { "binding": "AI" },
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
+  "durable_objects": {
+    "bindings": [{ "name": "STORE", "class_name": "Store" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Store"] }],
+  "vars": {
+    // "true" serves lookups without a token and lets anyone request a title,
+    // under the per-address and daily limits below.
+    "PUBLIC_MODE": "false",
+    // Providers in the order they are tried: "workers-ai", "anthropic".
+    "LLM_PROVIDERS": "workers-ai",
+    "WORKERS_AI_MODEL": "@cf/zai-org/glm-4.7-flash",
+    "ANTHROPIC_MODEL": "claude-haiku-5-5",
+    "DEARROW_API": "https://sponsor.ajay.app",
+    "MIN_VIEWS": "0",
+    "GEN_PER_TOKEN_PER_MIN": "30",
+    "GEN_PER_TOKEN_PER_DAY": "2000",
+    "READS_PER_TOKEN_PER_MIN": "600",
+    "PUBLIC_GEN_PER_ADDRESS_PER_DAY": "40",
+    "DAILY_GEN_BUDGET": "20000",
+    "YT_FETCH_PER_MIN": "90",
+  },
+  // Secrets, set with `wrangler secret put` or in the dashboard, never here:
+  //   ADMIN_TOKEN          bearer token for /admin (scripts, first setup)
+  //   ANTHROPIC_API_KEY    only when LLM_PROVIDERS names "anthropic"
+  //   ACCESS_TEAM_DOMAIN   <team>.cloudflareaccess.com, to put /admin behind Cloudflare Access
+  //   ACCESS_AUD           the Access application's audience tag
+}

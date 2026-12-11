@@ -1,0 +1,6 @@
+worker-configuration.d.ts
+package-lock.json
+coverage/
+dist/
+test/fixtures/
+.claude/

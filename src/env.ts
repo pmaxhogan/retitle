@@ -1,0 +1,26 @@
+import type { Store } from "./store/store.ts";
+
+/** Bindings, vars and secrets. Vars are strings; see wrangler.jsonc for meanings. */
+export interface Env {
+  STORE: DurableObjectNamespace<Store>;
+  AI: Ai;
+  CF_VERSION_METADATA?: { id: string; tag: string; timestamp: string };
+
+  PUBLIC_MODE: string;
+  LLM_PROVIDERS: string;
+  WORKERS_AI_MODEL: string;
+  ANTHROPIC_MODEL: string;
+  DEARROW_API: string;
+  MIN_VIEWS: string;
+  GEN_PER_TOKEN_PER_MIN: string;
+  GEN_PER_TOKEN_PER_DAY: string;
+  READS_PER_TOKEN_PER_MIN: string;
+  PUBLIC_GEN_PER_ADDRESS_PER_DAY: string;
+  DAILY_GEN_BUDGET: string;
+  YT_FETCH_PER_MIN: string;
+
+  ADMIN_TOKEN?: string;
+  ANTHROPIC_API_KEY?: string;
+  ACCESS_TEAM_DOMAIN?: string;
+  ACCESS_AUD?: string;
+}

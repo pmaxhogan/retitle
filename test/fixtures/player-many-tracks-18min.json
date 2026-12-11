@@ -1,0 +1,466 @@
+{
+ "playabilityStatus": {
+  "status": "OK"
+ },
+ "videoDetails": {
+  "videoId": "aircAruvnKk",
+  "title": "But what is a neural network? | Deep learning chapter 1",
+  "lengthSeconds": "1120",
+  "channelId": "UCYO_jab_esuFRV4b17AJtAw",
+  "isOwnerViewing": false,
+  "shortDescription": "What are the neurons, why are there layers, and what is the math underlying it?\nHelp fund future projects: https://www.patreon.com/3blue1brown\nWritten/interactive form of this series: https://www.3blue1brown.com/topics/neural-networks\n\nAdditional funding for this project was provided by Amplify Partners\n\nFor those who want to learn more, I highly recommend the book by Michael Nielsen that introduces neural networks and deep learning: https://goo.gl/Zmczdy\n\nThere are two neat things about this book.  First, it's available for free, so consider joining me in making a donation to Nielsen if you get something out of it.  And second, it's centered around walking through some code and data, which you can download yourself, and which covers the same example that I introduced in this video.  Yay for active learning!\nhttps://github.com/mnielsen/neural-networks-and-deep-learning\n\nI also highly recommend Chris Olah's blog: http://colah.github.io/\n\nFor more videos, Welch Labs also has some great series on machine learning: \nhttps://youtu.be/i8D90DkCLhI\nhttps://youtu.be/bxe2T-V8XRs\n\nFor those of you looking to go *even* deeper, check out the text \"Deep Learning\" by Goodfellow, Bengio, and Courville.  \n\nAlso, the publication Distill is just utterly beautiful: https://distill.pub/\n\nLion photo by Kevin Pluck\n\n\u0417\u0432\u0443\u043a\u043e\u0432\u0430\u044f \u0434\u043e\u0440\u043e\u0436\u043a\u0430 \u043d\u0430 \u0440\u0443\u0441\u0441\u043a\u043e\u043c \u044f\u0437\u044b\u043a\u0435: \u0412\u043b\u0430\u0434 \u0411\u0443\u0440\u043c\u0438\u0441\u0442\u0440\u043e\u0432.\n\nThanks to these viewers for their contributions to translations\nGerman: @fpgro\nHebrew: Omer Tuchfeld\nHungarian: M\u00e1t\u00e9 Kaszap\nItalian: @teobucci, Teo Bucci\n\n-----------------\nTimeline: \n0:00 - Introduction example\n1:07 - Series preview\n2:42 - What are neurons?\n3:35 - Introducing layers\n5:31 - Why layers?\n8:38 - Edge detection example\n11:34 - Counting weights and biases\n12:30 - How learning relates\n13:26 - Notation and linear algebra\n15:17 - Recap\n16:27 - Some final words\n17:03 - ReLU vs Sigmoid\n\nCorrection 14:45 - The final index on the bias vector should be \"k\"\n\n------------------\nAnimations largely made using manim, a scrappy open source python library.  https://github.com/3b1b/manim\n\nIf you want to check it out, I feel compelled to warn you that it's not the most well-documented tool, and has many other quirks you might expect in a library someone wrote with only their own use in mind.\n\nMusic by Vincent Rubinetti.\nDownload the music on Bandcamp:\nhttps://vincerubinetti.bandcamp.com/album/the-music-of-3blue1brown\n\nStream the music on Spotify:\nhttps://open.spotify.com/album/1dVyjwS8FBqXhRunaG5W5u\n\nIf you want to contribute translated subtitles or to help review those that have already been made by others and need approval, you can click the gear icon in the video and go to subtitles/cc, then \"add subtitles/cc\".  I really appreciate those who do this, as it helps make the lessons accessible to more people.\n------------------\n\n3blue1brown is a channel about animating math, in all senses of the word animate.  And you know the drill with YouTube, if you want to stay posted on new videos, subscribe, and click the bell to receive notifications (if you're into that).\n\nIf you are new to this channel and want to see more, a good place to start is this playlist: http://3b1b.co/recommended\n\nVarious social media stuffs:\nWebsite: https://www.3blue1brown.com\nTwitter: https://twitter.com/3Blue1Brown\nPatreon: https://patreon.com/3blue1brown\nFacebook: https://www.facebook.com/3blue1brown\nReddit: https://www.reddit.com/r/3Blue1Brown",
+  "isCrawlable": true,
+  "allowRatings": true,
+  "viewCount": "25686449",
+  "author": "3Blue1Brown",
+  "isPrivate": false,
+  "isUnpluggedCorpus": false,
+  "isLiveContent": false,
+  "isTvfilmVideo": false
+ },
+ "captions": {
+  "playerCaptionsTracklistRenderer": {
+   "captionTracks": [
+    {
+     "baseUrl": "https://www.youtube.com/api/timedtext?v=aircAruvnKk&ei=REDACTED&caps=asr&opi=112496729&exp=xpo&xoaf=5&xowf=1&xowatf=1&hl=en&ip=REDACTED&ipbits=REDACTED&expire=REDACTED&sparams=ip%2Cipbits%2Cexpire%2Cv%2Cei%2Ccaps%2Copi%2Cexp%2Cxoaf&signature=REDACTED&key=REDACTED&lang=ar",
+     "name": {
+      "runs": [
+       {
+        "text": "Arabic"
+       }
+      ]
+     },
+     "vssId": ".ar",
+     "languageCode": "ar",
+     "rtl": true,
+     "isTranslatable": true,
+     "trackName": ""
+    },
+    {
+     "baseUrl": "https://www.youtube.com/api/timedtext?v=aircAruvnKk&ei=REDACTED&caps=asr&opi=112496729&exp=xpo&xoaf=5&xowf=1&xowatf=1&hl=en&ip=REDACTED&ipbits=REDACTED&expire=REDACTED&sparams=ip%2Cipbits%2Cexpire%2Cv%2Cei%2Ccaps%2Copi%2Cexp%2Cxoaf&signature=REDACTED&key=REDACTED&lang=bn",
+     "name": {
+      "runs": [
+       {
+        "text": "Bangla"
+       }
+      ]
+     },
+     "vssId": ".bn",
+     "languageCode": "bn",
+     "isTranslatable": true,
+     "trackName": ""
+    },
+    {
+     "baseUrl": "https://www.youtube.com/api/timedtext?v=aircAruvnKk&ei=REDACTED&caps=asr&opi=112496729&exp=xpo&xoaf=5&xowf=1&xowatf=1&hl=en&ip=REDACTED&ipbits=REDACTED&expire=REDACTED&sparams=ip%2Cipbits%2Cexpire%2Cv%2Cei%2Ccaps%2Copi%2Cexp%2Cxoaf&signature=REDACTED&key=REDACTED&lang=zh",
+     "name": {
+      "runs": [
+       {
+        "text": "Chinese"
+       }
+      ]
+     },
+     "vssId": ".zh",
+     "languageCode": "zh",
+     "isTranslatable": true,
+     "trackName": ""
+    },
+    {
+     "baseUrl": "https://www.youtube.com/api/timedtext?v=aircAruvnKk&ei=REDACTED&caps=asr&opi=112496729&exp=xpo&xoaf=5&xowf=1&xowatf=1&hl=en&ip=REDACTED&ipbits=REDACTED&expire=REDACTED&sparams=ip%2Cipbits%2Cexpire%2Cv%2Cei%2Ccaps%2Copi%2Cexp%2Cxoaf&signature=REDACTED&key=REDACTED&lang=zh-CN",
+     "name": {
+      "runs": [
+       {
+        "text": "Chinese (China)"
+       }
+      ]
+     },
+     "vssId": ".zh-CN",
+     "languageCode": "zh-CN",
+     "isTranslatable": true,
+     "trackName": ""
+    },
+    {
+     "baseUrl": "https://www.youtube.com/api/timedtext?v=aircAruvnKk&ei=REDACTED&caps=asr&opi=112496729&exp=xpo&xoaf=5&xowf=1&xowatf=1&hl=en&ip=REDACTED&ipbits=REDACTED&expire=REDACTED&sparams=ip%2Cipbits%2Cexpire%2Cv%2Cei%2Ccaps%2Copi%2Cexp%2Cxoaf&signature=REDACTED&key=REDACTED&lang=zh-TW",
+     "name": {
+      "runs": [
+       {
+        "text": "Chinese (Taiwan)"
+       }
+      ]
+     },
+     "vssId": ".zh-TW",
+     "languageCode": "zh-TW",
+     "isTranslatable": true,
+     "trackName": ""
+    },
+    {
+     "baseUrl": "https://www.youtube.com/api/timedtext?v=aircAruvnKk&ei=REDACTED&caps=asr&opi=112496729&exp=xpo&xoaf=5&xowf=1&xowatf=1&hl=en&ip=REDACTED&ipbits=REDACTED&expire=REDACTED&sparams=ip%2Cipbits%2Cexpire%2Cv%2Cei%2Ccaps%2Copi%2Cexp%2Cxoaf&signature=REDACTED&key=REDACTED&lang=cs",
+     "name": {
+      "runs": [
+       {
+        "text": "Czech"
+       }
+      ]
+     },
+     "vssId": ".cs",
+     "languageCode": "cs",
+     "isTranslatable": true,
+     "trackName": ""
+    }
+   ],
+   "audioTracks": [
+    {
+     "captionTrackIndices": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      7
+     ],
+     "defaultCaptionTrackIndex": 6,
+     "hasDefaultTrack": true,
+     "audioTrackId": "uz.3",
+     "captionsInitialState": "CAPTIONS_INITIAL_STATE_ON_RECOMMENDED"
+    },
+    {
+     "captionTrackIndices": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      7
+     ],
+     "defaultCaptionTrackIndex": 6,
+     "hasDefaultTrack": true,
+     "audioTrackId": "fr.3",
+     "captionsInitialState": "CAPTIONS_INITIAL_STATE_ON_RECOMMENDED"
+    },
+    {
+     "captionTrackIndices": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      7
+     ],
+     "defaultCaptionTrackIndex": 6,
+     "hasDefaultTrack": true,
+     "audioTrackId": "es.3",
+     "captionsInitialState": "CAPTIONS_INITIAL_STATE_ON_RECOMMENDED"
+    },
+    {
+     "captionTrackIndices": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      7
+     ],
+     "defaultCaptionTrackIndex": 6,
+     "hasDefaultTrack": true,
+     "audioTrackId": "ar.3",
+     "captionsInitialState": "CAPTIONS_INITIAL_STATE_ON_RECOMMENDED"
+    },
+    {
+     "captionTrackIndices": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      7
+     ],
+     "defaultCaptionTrackIndex": 6,
+     "hasDefaultTrack": true,
+     "audioTrackId": "de.3",
+     "captionsInitialState": "CAPTIONS_INITIAL_STATE_ON_RECOMMENDED"
+    },
+    {
+     "captionTrackIndices": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      7
+     ],
+     "defaultCaptionTrackIndex": 6,
+     "hasDefaultTrack": true,
+     "audioTrackId": "hi.3",
+     "captionsInitialState": "CAPTIONS_INITIAL_STATE_ON_RECOMMENDED"
+    },
+    {
+     "captionTrackIndices": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      7
+     ],
+     "defaultCaptionTrackIndex": 6,
+     "hasDefaultTrack": true,
+     "audioTrackId": "ru.3",
+     "captionsInitialState": "CAPTIONS_INITIAL_STATE_ON_RECOMMENDED"
+    },
+    {
+     "captionTrackIndices": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      7
+     ],
+     "defaultCaptionTrackIndex": 6,
+     "hasDefaultTrack": true,
+     "audioTrackId": "th.3",
+     "captionsInitialState": "CAPTIONS_INITIAL_STATE_ON_RECOMMENDED"
+    },
+    {
+     "captionTrackIndices": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      7
+     ],
+     "defaultCaptionTrackIndex": 6,
+     "hasDefaultTrack": true,
+     "audioTrackId": "en-US.4",
+     "captionsInitialState": "CAPTIONS_INITIAL_STATE_OFF_RECOMMENDED"
+    }
+   ],
+   "defaultAudioTrackIndex": 8
+  }
+ }
+}

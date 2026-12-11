@@ -1,0 +1,52 @@
+<!-- stack-template: claude-md/project-stub@2 94bd64717081 -->
+
+# retitle
+
+A Cloudflare Worker that writes titles for YouTube videos that have no DeArrow community
+title, from the video's transcript. README.md is the user-facing description;
+docs/protocol.md is the client contract.
+
+## Commands
+
+- `npm run check` - everything CI runs: types, lint, format, ASCII, tests with coverage
+- `npm test` - tests only (`--project unit` for plain Node, `--project integration` for workerd)
+- `npm run dev` - local Worker (`wrangler dev`)
+- `npm run build` - what Workers Builds runs: the whole check, then a dry-run bundle
+- `node scripts/eval.mjs` - compare models against videos that have a trusted community title
+
+Deploys happen on push to main through Workers Builds. Never run `wrangler deploy` by hand.
+
+## Layout
+
+- `src/index.ts` - Worker entry: routing, the scheduled handler, the `Store` export
+- `src/types.ts` - the contract between the modules below; change it deliberately
+- `src/youtube/` - player request, eligibility, caption track choice, transcript text
+- `src/llm/` - prompt, providers (Workers AI, Anthropic), validation of model output
+- `src/pipeline.ts` - one video in, one outcome out: DeArrow check, eligibility, transcript, model
+- `src/dearrow.ts` - "does a community title exist" by hash prefix
+- `src/store/` - the SQLite Durable Object: titles, tokens, limits, breaker, queue
+- `src/api/` - HTTP handlers: `/v1`, `/admin`, access checks
+- `src/precompute/` - WebSub, feeds, channel import, scheduling
+- `test/unit/` - Node tests for pure modules; `test/integration/` - Worker and Store in workerd
+- `test/fixtures/` - trimmed real responses; no test touches the network
+
+## Rules that are easy to break
+
+- Never generate a title unless DeArrow positively answered "no community title".
+- Never submit anything to DeArrow, and never store or return DeArrow's title text.
+- A video id must never appear in a log line, or in a row next to a token or an address.
+- Unlisted, private, live and upcoming videos are refused; a bot check from YouTube opens
+  the breaker and is never cached as a per-video result.
+- Bump `PROMPT_VERSION` in `src/llm/prompt.ts` when the prompt or the validator changes.
+
+<!-- stack:begin (managed by the stack plugin; edit via /stack:remember or by hand, keep the markers) -->
+
+## Stack
+
+- scope: pmaxhogan
+- mode: deploy.target=cloudflare-workers-builds
+- mode: deps.dependabot-mechanism=workflow-run
+- mode: stack.type=workers
+- mode: test.coverage-ratchet=compare-job
+
+<!-- stack:end -->

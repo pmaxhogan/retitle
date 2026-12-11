@@ -1,0 +1,197 @@
+import { describe, expect, it } from "vitest";
+
+import { normaliseTitle, validateTitle } from "../../../src/llm/validate.ts";
+
+const RU =
+  "\u041A\u0430\u043A \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442 \u0434\u0432\u0438\u0433\u0430\u0442\u0435\u043B\u044C";
+const JA = "\u91CF\u5B50\u8A08\u7B97\u306E\u57FA\u790E";
+const wrap = (title: string) => JSON.stringify({ title });
+
+function ok(raw: string, originalTitle = "") {
+  const r = validateTitle(raw, { originalTitle });
+  if (!r.ok) throw new Error(`expected ok, got ${JSON.stringify(r)}`);
+  return r.title;
+}
+
+function problem(raw: string, originalTitle = "") {
+  const r = validateTitle(raw, { originalTitle });
+  if (r.ok || r.declined) throw new Error(`expected a problem, got ${JSON.stringify(r)}`);
+  return r.problem;
+}
+
+describe("accepted answers", () => {
+  it.each([
+    [
+      "sentence case English",
+      wrap("Building a working steam engine from scrap metal"),
+      "Building a working steam engine from scrap metal",
+    ],
+    ["Cyrillic title", wrap(RU), RU],
+    ["CJK title without spaces", wrap(JA), JA],
+    ["fenced json", "```json\n" + wrap("Why the sky is blue") + "\n```", "Why the sky is blue"],
+    [
+      "fence without language",
+      "```\n" + wrap("Why the sky is blue") + "\n```",
+      "Why the sky is blue",
+    ],
+    [
+      "prose around json",
+      `Sure! Here you go: ${wrap("Why the sky is blue")} Hope that helps.`,
+      "Why the sky is blue",
+    ],
+    ["plain line", "Why the sky is blue\n", "Why the sky is blue"],
+    [
+      "series format",
+      wrap("Why the sky is blue | Physics Basics E4"),
+      "Why the sky is blue | Physics Basics E4",
+    ],
+    [
+      "segment after colon",
+      wrap("Part 2: The engine block and the crankshaft"),
+      "Part 2: The engine block and the crankshaft",
+    ],
+    ["short acronyms", wrap("Using the USB hub on an old PC"), "Using the USB hub on an old PC"],
+    [
+      "four capitalised words are not flagged",
+      wrap("Building A Steam Engine"),
+      "Building A Steam Engine",
+    ],
+    ["open question", wrap("Who owns the moon?"), "Who owns the moon?"],
+    [
+      "degree sign",
+      wrap("Heating water to 90\u00B0C in a kettle"),
+      "Heating water to 90\u00B0C in a kettle",
+    ],
+  ])("%s", (_name, raw, title) => {
+    expect(ok(raw)).toBe(title);
+  });
+
+  it("allows a long caps word that the original title also writes in capitals", () => {
+    expect(ok(wrap("NASA tests the SLS rocket engine"), "NASA SLS test (full)")).toBe(
+      "NASA tests the SLS rocket engine",
+    );
+    expect(ok(wrap("A LEGO set built from the transcript"), "LEGO SPEEDBUILD")).toContain("LEGO");
+  });
+});
+
+describe("normalisation", () => {
+  it.each([
+    ["trim and collapse whitespace", wrap("  Building   the \t engine  "), "Building the engine"],
+    ["straight double quotes", wrap('"Building the engine"'), "Building the engine"],
+    ["straight single quotes", wrap("'Building the engine'"), "Building the engine"],
+    ["typographic quotes", wrap("\u201CBuilding the engine\u201D"), "Building the engine"],
+    [
+      "keeps inner quotes",
+      wrap('The "big" engine and the "small" one'),
+      'The "big" engine and the "small" one',
+    ],
+    ["keeps mismatched quote pair", wrap('"Quoted" and "again"'), '"Quoted" and "again"'],
+    ["trailing period", wrap("Building the engine."), "Building the engine"],
+    ["dotted acronym keeps its period", wrap("Moving to the U.S."), "Moving to the U.S."],
+    ["ellipsis keeps its dots", wrap("Building the engine\u2026"), "Building the engine..."],
+    [
+      "dashes",
+      wrap("The engine \u2014 a build log, 2019\u20132020"),
+      "The engine - a build log, 2019-2020",
+    ],
+    [
+      "apostrophe",
+      wrap("Why it\u2019s hard to build an engine"),
+      "Why it's hard to build an engine",
+    ],
+    [
+      "dearrow markers",
+      wrap("Building a GTA >V mod and an >iPhone case"),
+      "Building a GTA V mod and an iPhone case",
+    ],
+  ])("%s", (_name, raw, expected) => {
+    expect(ok(raw)).toBe(expected);
+  });
+
+  it("does not remove a greater-than sign that is not a marker", () => {
+    expect(normaliseTitle("Is 5 > 3 true in this video")).toBe("Is 5 > 3 true in this video");
+  });
+
+  it("does not change letter case", () => {
+    expect(normaliseTitle("a Mixed CASE title")).toBe("a Mixed CASE title");
+  });
+});
+
+describe("declines", () => {
+  it("returns the reason", () => {
+    expect(
+      validateTitle('{"title": null, "reason": "only song lyrics"}', { originalTitle: "" }),
+    ).toEqual({
+      ok: false,
+      declined: true,
+      reason: "only song lyrics",
+    });
+  });
+
+  it("works inside a fence and without a reason", () => {
+    expect(validateTitle('```json\n{"title": null}\n```', { originalTitle: "" })).toEqual({
+      ok: false,
+      declined: true,
+      reason: "no reason given",
+    });
+  });
+});
+
+describe("rejected answers", () => {
+  it.each([
+    ["Title Case", wrap("How To Build A Steam Engine From Scrap Metal"), /Title Case/],
+    [
+      "Title Case after a colon",
+      wrap("Workshop day: Building A Steam Engine From Scrap Metal"),
+      /Title Case/,
+    ],
+    ["shouting", wrap("Building a HUGE steam engine"), /ALL CAPS word \(HUGE\)/],
+    ["long acronym absent from the original", wrap("Connecting the HDMI cable"), /HDMI/],
+    [
+      "long acronym with a different original",
+      wrap("Connecting the HDMI cable"),
+      /HDMI/,
+      "Cables explained",
+    ],
+    ["emoji", wrap("Building a steam engine \u{1F680}"), /emoji/],
+    ["variation selector", wrap("Building a steam engine \u2764\uFE0F today"), /emoji/],
+    ["decorative symbol", wrap("Building a steam engine \u2605 today"), /emoji or decorative/],
+    ["trailing exclamation mark", wrap("Building a steam engine!"), /exclamation/],
+    ["too long", wrap("a ".repeat(60).trim()), /characters/],
+    ["single word", wrap("Engines"), /single word/],
+    ["empty title", wrap("  "), /empty/],
+    ["line break", wrap("Building a steam\nengine"), /line break/],
+    ["title is not a string", '{"title": 42}', /"title" string/],
+    ["no title key", '{"name": "x"}', /"title" string/],
+    ["broken json", '{"title": "Building a', /single JSON object/],
+    ["multi-line prose", "Here is a title:\nBuilding an engine", /single JSON object/],
+    ["empty answer", "   ", /empty/],
+    ["only a fence", "```json\n```", /empty/],
+    ["bait: you won't believe", wrap("What this engine did, you won't believe"), /won't believe/],
+    ["bait: shocking", wrap("The shocking truth about steam engines"), /shocking/],
+    ["bait: insane", wrap("An insane steam engine build"), /insane/],
+    ["bait: mind-blowing", wrap("A mind-blowing steam engine"), /mind-blowing/],
+    ["bait: mind blowing", wrap("A mind blowing steam engine"), /mind-blowing/],
+    ["bait: gone wrong", wrap("Building an engine gone wrong"), /gone wrong/],
+    ["bait: must see", wrap("A must-see steam engine"), /must see/],
+    ["bait: this is why", wrap("This is why engines fail"), /this is why/],
+    ["bait: what happens next", wrap("We built it and what happens next"), /what happens next/],
+  ] as Array<[string, string, RegExp, string?]>)("%s", (_name, raw, pattern, original) => {
+    expect(problem(raw, original ?? "")).toMatch(pattern);
+  });
+
+  it("states the length it saw", () => {
+    const long = "word ".repeat(30).trim();
+    expect(problem(wrap(long))).toContain(`${long.length} characters`);
+  });
+
+  it("accepts exactly 100 characters", () => {
+    const hundred = `${"x".repeat(49)} ${"y".repeat(50)}`;
+    expect(hundred).toHaveLength(100);
+    expect(ok(wrap(hundred))).toBe(hundred);
+  });
+
+  it("does not flag a word that merely contains a bait stem", () => {
+    expect(ok(wrap("Insanely detailed model of a steam engine"))).toContain("Insanely");
+  });
+});

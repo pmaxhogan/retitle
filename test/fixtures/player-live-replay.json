@@ -1,0 +1,52 @@
+{
+ "playabilityStatus": {
+  "status": "OK"
+ },
+ "videoDetails": {
+  "videoId": "xzlossUy8OQ",
+  "title": "LIVE: Trump\u2019s WORLD WAR 3 GETS CLOSER!!! 12/10/2026",
+  "lengthSeconds": "4478",
+  "channelId": "UC9r9HYFxEQOBXSopFS61ZWg",
+  "isOwnerViewing": false,
+  "shortDescription": "MeidasTouch host Ben Meiselas reports on breaking news from the day. \n\nDeals from our sponsors:\nOMAHA STEAKS: Go to https://OmahaSteaks.com and use code MEIDAS at checkout, if you order over $100 now you get 16 free smashburgers! Code: MEIDAS\nZipRecruiter: This holiday season, let ZipRecruiter get your hiring DONE. Try it FOR FREE today at https://ziprecruiter.com/meidas.\nArticle: To claim, visit https://ARTICLE.COM/MEIDAS and the discount will be automatically applied at checkout.\nCasper: Right now, save 20% on mattresses when you go to https://casper.com.\n\nOrder our book \u2018WTF AMERICA?!\u2019 today: https://bit.ly/wtfamericayoutube\n\nSubscribe to Meidas+ at https://meidasplus.com\nGet Meidas Merch: https://store.meidastouch.com\nRemember to subscribe to ALL the MeidasTouch Network Podcasts: https://meidasnews.com/podcast",
+  "isCrawlable": true,
+  "allowRatings": true,
+  "viewCount": "146299",
+  "author": "MeidasTouch",
+  "isLowLatencyLiveStream": true,
+  "isPrivate": false,
+  "isUnpluggedCorpus": false,
+  "latencyClass": "MDE_STREAM_OPTIMIZATIONS_RENDERER_LATENCY_LOW",
+  "isLiveContent": true,
+  "isTvfilmVideo": false
+ },
+ "captions": {
+  "playerCaptionsTracklistRenderer": {
+   "captionTracks": [
+    {
+     "baseUrl": "https://www.youtube.com/api/timedtext?v=xzlossUy8OQ&ei=REDACTED&caps=asr&opi=112496729&exp=xpo&xoaf=5&xowf=1&xowatf=1&xospf=1&hl=en&ip=REDACTED&ipbits=REDACTED&expire=REDACTED&sparams=ip%2Cipbits%2Cexpire%2Cv%2Cei%2Ccaps%2Copi%2Cexp%2Cxoaf&signature=REDACTED&key=REDACTED&kind=asr&lang=en",
+     "name": {
+      "runs": [
+       {
+        "text": "English (auto-generated)"
+       }
+      ]
+     },
+     "vssId": "a.en",
+     "languageCode": "en",
+     "kind": "asr",
+     "isTranslatable": true,
+     "trackName": ""
+    }
+   ],
+   "audioTracks": [
+    {
+     "captionTrackIndices": [
+      0
+     ]
+    }
+   ],
+   "defaultAudioTrackIndex": 0
+  }
+ }
+}

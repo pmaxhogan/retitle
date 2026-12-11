@@ -1,0 +1,12 @@
+# Private working notes: never public
+.claude/research/
+.claude/spec.md
+.claude/settings.local.json
+.env
+.env.*
+.dev.vars
+node_modules/
+dist/
+coverage/
+.wrangler/
+worker-configuration.d.ts

@@ -1,0 +1,215 @@
+import { getStore } from "../store/client.ts";
+import { prepare, type Prepared, type PipelineDeps } from "../pipeline.ts";
+import type { LlmOutcome, Provider, TitleRequest } from "../types.ts";
+import { isVideoId, safeEqual } from "../util/hash.ts";
+import { bearerToken, errorJson, json, parseIntVar, readJsonObject } from "../util/http.ts";
+import { accessConfigured, verifyAccess } from "./access.ts";
+import { adminPage } from "./admin-page.ts";
+import type { Ctx } from "./context.ts";
+
+const BODY_LIMIT = 4096;
+const LABEL_MAX = 80;
+const MAX_MODELS = 8;
+const MODEL_RE = /^@(?:cf|hf)\/[A-Za-z0-9._/-]{1,120}$/;
+
+function adminTokenConfigured(c: Ctx): boolean {
+  return (c.env.ADMIN_TOKEN ?? "") !== "";
+}
+
+/** The admin surface exists only when at least one way to authenticate is configured. */
+export function adminEnabled(c: Ctx): boolean {
+  return adminTokenConfigured(c) || accessConfigured(c.env);
+}
+
+async function authorized(c: Ctx): Promise<boolean> {
+  const bearer = bearerToken(c.request);
+  if (
+    bearer !== null &&
+    adminTokenConfigured(c) &&
+    (await safeEqual(bearer, c.env.ADMIN_TOKEN ?? ""))
+  ) {
+    return true;
+  }
+  return accessConfigured(c.env)
+    ? verifyAccess(c.request, c.env, { jwks: c.deps.jwks, nowMs: c.now() * 1000 })
+    : false;
+}
+
+/** Routes everything under /admin. `path` is the part after "/admin". */
+export async function admin(c: Ctx, path: string): Promise<Response> {
+  if (!adminEnabled(c)) return errorJson(404, "not_found");
+  const method = c.request.method;
+
+  // The page itself is static and carries no data; its calls below are what need credentials.
+  if (path === "" || path === "/") {
+    if (method !== "GET") return errorJson(405, "method_not_allowed", { allow: "GET" });
+    const nonce = crypto.randomUUID();
+    return new Response(adminPage(nonce), {
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "referrer-policy": "no-referrer",
+        "x-frame-options": "DENY",
+        "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'`,
+      },
+    });
+  }
+
+  if (!(await authorized(c))) return errorJson(401, "unauthorized");
+  const store = getStore(c.env);
+  const now = c.now();
+
+  if (path === "/api/tokens") {
+    if (method === "GET") return json({ tokens: await store.listTokens() });
+    if (method === "POST") {
+      const body = await readJsonObject(c.request, BODY_LIMIT);
+      const label = typeof body?.["label"] === "string" ? body["label"].trim() : "";
+      if (label === "" || label.length > LABEL_MAX) return errorJson(400, "bad_label");
+      const made = await store.createToken(label, now);
+      return json({ id: made.id, label, token: made.token }, 201);
+    }
+    return errorJson(405, "method_not_allowed", { allow: "GET, POST" });
+  }
+
+  const tokenRoute = /^\/api\/tokens\/([A-Za-z0-9_-]{1,64})$/.exec(path);
+  if (tokenRoute !== null) {
+    if (method !== "DELETE") return errorJson(405, "method_not_allowed", { allow: "DELETE" });
+    return (await store.revokeToken(tokenRoute[1] ?? "", now))
+      ? json({ ok: true })
+      : errorJson(404, "not_found");
+  }
+
+  if (path === "/api/stats") {
+    if (method !== "GET") return errorJson(405, "method_not_allowed", { allow: "GET" });
+    return json(await store.stats(now));
+  }
+
+  if (path === "/api/purge") {
+    if (method !== "POST") return errorJson(405, "method_not_allowed", { allow: "POST" });
+    const body = await readJsonObject(c.request, BODY_LIMIT);
+    const videoId = body?.["videoId"];
+    if (!isVideoId(videoId)) return errorJson(400, "bad_video_id");
+    return json({ purged: await store.purge(videoId) });
+  }
+
+  if (path === "/api/preview") {
+    if (method !== "POST") return errorJson(405, "method_not_allowed", { allow: "POST" });
+    return preview(c);
+  }
+
+  return errorJson(404, "not_found");
+}
+
+interface PreviewResult {
+  provider: string;
+  model: string;
+  ms: number;
+  outcome: LlmOutcome;
+}
+
+/** Runs pipeline steps 1-7 and then the model(s), without touching the store. */
+async function preview(c: Ctx): Promise<Response> {
+  const body = await readJsonObject(c.request, BODY_LIMIT);
+  const videoId = body?.["videoId"];
+  if (!isVideoId(videoId)) return errorJson(400, "bad_video_id");
+  const rawModels = body?.["models"];
+  let models: string[] | null = null;
+  if (rawModels !== undefined) {
+    if (
+      !Array.isArray(rawModels) ||
+      rawModels.length > MAX_MODELS ||
+      !rawModels.every((m): m is string => typeof m === "string" && MODEL_RE.test(m))
+    ) {
+      return errorJson(400, "bad_models");
+    }
+    models = rawModels;
+  }
+
+  const deps: PipelineDeps = {
+    youtube: c.deps.youtube,
+    llm: c.deps.llm,
+    providers: [],
+    fetchFn: c.fetchFn,
+    dearrowApi: c.env.DEARROW_API,
+    minViews: parseIntVar(c.env.MIN_VIEWS, 0),
+    skipCommunityCheck: body?.["skipCommunityCheck"] === true,
+  };
+  const prepared = await prepare(videoId, deps);
+  const info = prepared.info;
+  const out: Record<string, unknown> = {
+    video:
+      info === undefined
+        ? null
+        : {
+            title: info.title,
+            author: info.author,
+            lengthSeconds: info.lengthSeconds,
+            viewCount: info.viewCount,
+          },
+    community: prepared.community,
+    results: [] as PreviewResult[],
+  };
+
+  if (prepared.kind === "stop") {
+    out["stopped"] = stopped(prepared);
+    return json(out);
+  }
+
+  const { transcript, track } = prepared;
+  out["transcript"] = {
+    chars: transcript.text.length,
+    speechChars: transcript.speechChars,
+    sampled: transcript.sampled,
+    track: track.kind,
+    language: track.languageCode,
+  };
+  const request: TitleRequest = {
+    transcript: transcript.text,
+    sampled: transcript.sampled,
+    language: track.languageCode,
+    lengthSeconds: prepared.info.lengthSeconds,
+    originalTitle: prepared.info.title,
+    channel: prepared.info.author,
+    keywords: prepared.info.keywords,
+    description: prepared.info.shortDescription,
+  };
+
+  const sets: Provider[][] =
+    models === null
+      ? [c.deps.makeProviders(c.env, c.fetchFn)]
+      : models.map((model) =>
+          c.deps.makeProviders(
+            { ...c.env, LLM_PROVIDERS: "workers-ai", WORKERS_AI_MODEL: model },
+            c.fetchFn,
+          ),
+        );
+  const results: PreviewResult[] = [];
+  for (const providers of sets) {
+    const started = Date.now();
+    let outcome: LlmOutcome;
+    try {
+      outcome = await c.deps.llm.generateTitle(request, providers);
+    } catch (error) {
+      outcome = { kind: "error", message: error instanceof Error ? error.message : String(error) };
+    }
+    const first = providers[0];
+    results.push({
+      provider: "provider" in outcome ? outcome.provider : (first?.name ?? "none"),
+      model: "model" in outcome ? outcome.model : (first?.model ?? ""),
+      ms: Date.now() - started,
+      outcome,
+    });
+  }
+  out["results"] = results;
+  return json(out);
+}
+
+function stopped(prepared: Extract<Prepared, { kind: "stop" }>): {
+  reason: string;
+  detail: string;
+} {
+  const outcome = prepared.outcome;
+  if (outcome.kind === "none") return { reason: outcome.reason, detail: outcome.detail };
+  if (outcome.kind === "error") return { reason: "error", detail: outcome.message };
+  return { reason: "blocked", detail: "bot_check" };
+}

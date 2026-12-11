@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8" ?><timedtext format="3">
+<head>
+<ws id="0"/>
+<ws id="1" mh="2" ju="0" sd="3"/>
+<wp id="0"/>
+<wp id="1" ap="6" ah="20" av="100" rc="2" cc="40"/>
+</head>
+<body>
+<w t="0" id="1" wp="1" ws="1"/>
+<p t="4280" d="6960" w="1">This is a three. It&#39;s sloppily written
+and rendered at an extremely low</p>
+<p t="8360" d="6920" w="1">resolution of 28 by 28 pixels, but your
+brain has no trouble recognizing it as a</p>
+<p t="13280" d="6360" w="1">three. And I want you to take a moment
+to appreciate how crazy it is that</p>
+<p t="17240" d="6600" w="1">brains can do this so effortlessly. I
+mean, this, this, and this are also</p>
+<p t="21720" d="7000" w="1">recognizable as threes, even though the
+specific values of each pixel is very</p>
+<p t="26560" d="6320" w="1">different from one image to the next.
+The particular light-sensitive cells in</p>
+<p t="31080" d="6400" w="1">your eye that are firing when you see
+this three are very different from the</p>
+<p t="35000" d="7280" w="1">ones firing when you see this three.
+But something in that crazy smart visual</p>
+<p t="39720" d="7000" w="1">cortex of yours resolves these as
+representing the same idea, while at the</p>
+<p t="44480" d="6800" w="1">same time recognizing other images as
+their own distinct ideas.</p>
+<p t="49160" d="7800" w="1">But if I told you, &quot;Hey, sit down and
+write for me a program that takes in a</p>
+<p t="53640" d="7880" w="1">grid of 28 by 28 pixels like this and
+outputs a single number between 0 and 10</p>
+<p t="60080" d="4080" w="1">telling you what it thinks the digit
+is?&quot;</p>
+<p t="62600" d="5960" w="1">Well, the task goes from comically
+trivial to dauntingly difficult.</p>
+<p t="67120" d="4640" w="1">Unless you&#39;ve been living under a rock,
+I think I hardly need to motivate the</p>
+<p t="70120" d="5120" w="1">relevance and importance of machine
+learning and neural networks to the</p>
+<p t="73520" d="5720" w="1">present and to the future. But what I
+want to do here is show you what a</p>
+<p t="76920" d="6680" w="1">neural network actually is, assuming no
+background, and to help visualize what</p>
+<p t="81440" d="6120" w="1">it&#39;s doing. Not as a buzzword, but as a
+piece of math. My hope is just that you</p>
+<p t="85840" d="5800" w="1">come away feeling like the structure
+itself is motivated and to feel like you</p>
+<p t="89760" d="5520" w="1">know what it means when you read or you
+hear about a neural network, quote</p>
+<p t="93360" d="5240" w="1">

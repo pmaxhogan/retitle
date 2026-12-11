@@ -1,0 +1,68 @@
+{
+ "playabilityStatus": {
+  "status": "OK"
+ },
+ "videoDetails": {
+  "videoId": "MMzDZi_nZFo",
+  "title": "Gadi Eisenkot becomes Israel\u2019s new leader",
+  "lengthSeconds": "75",
+  "channelId": "UCeY0bbntWzzVIaj2z3QigXg",
+  "isOwnerViewing": false,
+  "shortDescription": "Former Israeli military chief Gadi Eisenkot became the new leader of the Jewish state on Thursday after lawmakers voted to approve his minority coalition government and install him as the country\u2019s new prime minister. NBC News\u2019 Matt Bradley reports from Jarusalem.",
+  "isCrawlable": true,
+  "allowRatings": true,
+  "viewCount": "910",
+  "author": "NBC News",
+  "isPrivate": false,
+  "isUnpluggedCorpus": false,
+  "isLiveContent": false,
+  "isTvfilmVideo": false
+ },
+ "captions": {
+  "playerCaptionsTracklistRenderer": {
+   "captionTracks": [
+    {
+     "baseUrl": "https://www.youtube.com/api/timedtext?v=MMzDZi_nZFo&ei=REDACTED&caps=asr&opi=112496729&exp=xpo&xoaf=5&xowf=1&xowatf=1&xospf=1&hl=en&ip=REDACTED&ipbits=REDACTED&expire=REDACTED&sparams=ip%2Cipbits%2Cexpire%2Cv%2Cei%2Ccaps%2Copi%2Cexp%2Cxoaf&signature=REDACTED&key=REDACTED&kind=asr&lang=en",
+     "name": {
+      "runs": [
+       {
+        "text": "English (auto-generated)"
+       }
+      ]
+     },
+     "vssId": "a.en",
+     "languageCode": "en",
+     "kind": "asr",
+     "isTranslatable": true,
+     "trackName": ""
+    },
+    {
+     "baseUrl": "https://www.youtube.com/api/timedtext?v=MMzDZi_nZFo&ei=REDACTED&caps=asr&opi=112496729&exp=xpo&xoaf=5&xowf=1&xowatf=1&xospf=1&hl=en&ip=REDACTED&ipbits=REDACTED&expire=REDACTED&sparams=ip%2Cipbits%2Cexpire%2Cv%2Cei%2Ccaps%2Copi%2Cexp%2Cxoaf&signature=REDACTED&key=REDACTED&lang=en&name=en",
+     "name": {
+      "runs": [
+       {
+        "text": "English - en"
+       }
+      ]
+     },
+     "vssId": ".en.nP7-2PuUl7o",
+     "languageCode": "en",
+     "isTranslatable": true,
+     "trackName": "en"
+    }
+   ],
+   "audioTracks": [
+    {
+     "captionTrackIndices": [
+      1,
+      0
+     ],
+     "defaultCaptionTrackIndex": 1,
+     "hasDefaultTrack": true,
+     "captionsInitialState": "CAPTIONS_INITIAL_STATE_OFF_RECOMMENDED"
+    }
+   ],
+   "defaultAudioTrackIndex": 0
+  }
+ }
+}

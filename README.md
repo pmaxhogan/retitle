@@ -1,0 +1,95 @@
+# retitle
+
+Transcript-based titles for YouTube videos that have no community title yet.
+
+[DeArrow](https://dearrow.ajay.app) replaces clickbait titles with accurate ones written
+by its community. Most videos never get one: too new, too old or too obscure. retitle fills
+that gap. When a client has asked DeArrow and found nothing, it asks a retitle server, which
+reads the video's transcript and has a small language model write a title that follows the
+DeArrow title guidelines: say what the video is, in sentence case, without bait.
+
+retitle is not affiliated with DeArrow. Generated titles are shown to the person who asked
+and are never submitted to DeArrow. A title is never generated for a video that already has
+a community title.
+
+## How it works
+
+1. The client looks the video up by hash prefix (`GET /v1/titles/{prefix}`). The server
+   returns every title it holds under that prefix, so it does not learn which video the
+   client is showing.
+2. On a miss the client asks for a title (`POST /v1/titles`). The server:
+   - checks DeArrow itself, by hash prefix, and stops if a community title exists;
+   - fetches the video's details and stops unless the video is public (not private, not
+     unlisted, not a running or upcoming live stream);
+   - downloads the caption track (the creator's captions, or YouTube's automatic ones);
+   - asks the model for a title, validates the answer (sentence case, no shouting, no bait,
+     no emoji) and stores it.
+3. The next lookup, by anyone, is served from the store.
+
+The whole round trip is usually about a second. The full contract is in
+[docs/protocol.md](docs/protocol.md).
+
+## Privacy
+
+- Lookups are k-anonymous: the server sees 4 hex characters of a hash, never a video id.
+  Entries are keyed by hash, so a response does not list video ids either.
+- A video id reaches the server only when a title has to be generated. It is never stored
+  or logged together with a token or an address.
+- Only public videos are titled. Unlisted and private videos are refused.
+- What this does not hide: someone who already knows a video id can tell whether the server
+  holds a title for it. That means the video appeared in some user's feed at some point; it
+  does not say whose, or that it was watched.
+
+## Access
+
+A server runs in one of two modes:
+
+- Invite mode (default): every request needs a bearer token created on the server's
+  `/admin` page.
+- Public mode (`PUBLIC_MODE=true`): lookups and requests need no token, under per-address
+  and daily limits.
+
+## Running your own
+
+retitle is a single Cloudflare Worker with one SQLite Durable Object. No database to
+create, no other services.
+
+1. Fork this repository and change `routes` in `wrangler.jsonc` to a hostname on your own
+   zone (or remove `routes` and set `workers_dev` to `true`).
+2. Connect the repository to Cloudflare Workers Builds (build command `npm run build`,
+   deploy command `npx wrangler deploy`), or run `npx wrangler deploy` yourself.
+3. Set the secrets you need (`npx wrangler secret put <NAME>`):
+   - `ADMIN_TOKEN`: a long random string; the bearer token for `/admin`.
+   - `ANTHROPIC_API_KEY`: only if `LLM_PROVIDERS` includes `anthropic`.
+   - `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`: optional, to protect `/admin` with Cloudflare
+     Access instead of (or as well as) the admin token.
+4. Open `/admin`, create a token, and put the server address and the token into the client.
+
+Models and limits are plain variables in `wrangler.jsonc`. The default model runs on
+Workers AI, so a fresh deployment needs no model key at all.
+
+### Being a good neighbour
+
+The server makes one request to DeArrow and two to YouTube per generated title, and none
+for a lookup. It paces itself (`YT_FETCH_PER_MIN`), stops for a while when YouTube pushes
+back, and remembers negative answers. Please keep those limits if you run an instance, and
+read the [DeArrow API terms](https://wiki.sponsor.ajay.app/w/API_Docs/DeArrow) before you
+open one to many people.
+
+## Development
+
+```
+npm ci
+npm run check    # types, lint, format, ASCII, tests with coverage
+npm run dev      # local Worker
+```
+
+Node 26. Tests are vitest: plain Node for the pure modules, real `workerd` for the Worker
+and its Durable Object. No test touches the network.
+
+`scripts/eval.mjs` compares models against videos that do have a trusted community title;
+`scripts/collect-gold.mjs` collects such videos.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
