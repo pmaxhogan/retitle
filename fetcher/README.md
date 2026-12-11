@@ -16,7 +16,18 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
-## Run with plain docker
+## Run the published image
+
+Every change to the fetcher on `main` is published as
+`ghcr.io/pmaxhogan/retitle-fetcher:latest` (and `:sha-<commit>`):
+
+```sh
+docker run -d --name retitle-fetcher --restart unless-stopped --memory 128m \
+  -e RETITLE_URL=https://retitle.example.com -e RETITLE_TOKEN=your-token \
+  ghcr.io/pmaxhogan/retitle-fetcher:latest
+```
+
+## Build it yourself
 
 Build from the repository root:
 
