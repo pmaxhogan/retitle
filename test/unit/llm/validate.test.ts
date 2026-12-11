@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { normaliseTitle, validateTitle } from "../../../src/llm/validate.ts";
+import { capitaliseFirst, normaliseTitle, validateTitle } from "../../../src/llm/validate.ts";
 
 const RU =
   "\u041A\u0430\u043A \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442 \u0434\u0432\u0438\u0433\u0430\u0442\u0435\u043B\u044C";
@@ -117,6 +117,20 @@ describe("normalisation", () => {
   });
 });
 
+describe("first-word capital", () => {
+  it("capitalises a lower-case first word", () => {
+    expect(capitaliseFirst("building a neural network")).toBe("Building a neural network");
+    expect(capitaliseFirst("(part 2) more of the same")).toBe("(Part 2) more of the same");
+  });
+
+  it("leaves brand capitals, digits and capitals alone", () => {
+    expect(capitaliseFirst("iPhone 17 battery test")).toBe("iPhone 17 battery test");
+    expect(capitaliseFirst("2021 Honda Ridgeline review")).toBe("2021 Honda Ridgeline review");
+    expect(capitaliseFirst("Already fine")).toBe("Already fine");
+    expect(capitaliseFirst("")).toBe("");
+  });
+});
+
 describe("declines", () => {
   it("returns the reason", () => {
     expect(
@@ -186,7 +200,7 @@ describe("rejected answers", () => {
   });
 
   it("accepts exactly 100 characters", () => {
-    const hundred = `${"x".repeat(49)} ${"y".repeat(50)}`;
+    const hundred = `X${"x".repeat(48)} ${"y".repeat(50)}`;
     expect(hundred).toHaveLength(100);
     expect(ok(wrap(hundred))).toBe(hundred);
   });

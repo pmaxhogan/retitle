@@ -37,7 +37,7 @@ Deploys happen on push to main through Workers Builds. Never run `wrangler deplo
 - A video id must never appear in a log line, or in a row next to a token or an address.
 - Unlisted, private, live and upcoming videos are refused; a bot check from YouTube opens
   the breaker and is never cached as a per-video result.
-- Bump `PROMPT_VERSION` in `src/llm/prompt.ts` when the prompt or the validator changes.
+- Bump `PROMPT_VERSION` in `src/llm/index.ts` when the prompt or the validator changes.
 
 <!-- stack:begin (managed by the stack plugin; edit via /stack:remember or by hand, keep the markers) -->
 

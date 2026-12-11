@@ -83,6 +83,17 @@ export function normaliseTitle(input: string): string {
   return t;
 }
 
+/**
+ * Sentence case starts with a capital. Small models sometimes forget it; fixing that here is
+ * cheaper than a retry. A first word with a capital inside it (iPhone, eBay) is left alone.
+ */
+export function capitaliseFirst(title: string): string {
+  const word = /^[^\p{L}\p{N}]*([\p{L}\p{N}]+)/u.exec(title)?.[1];
+  if (word === undefined || !/^\p{Ll}+$/u.test(word)) return title;
+  const at = title.indexOf(word);
+  return title.slice(0, at) + word.charAt(0).toUpperCase() + title.slice(at + 1);
+}
+
 function letterTokens(text: string): string[] {
   return text.match(/[\p{L}\p{N}]+/gu) ?? [];
 }
@@ -136,7 +147,7 @@ export function validateTitle(raw: string, ctx: ValidationContext): ValidationRe
 
   if (/[\r\n]/.test(candidate.trim())) return fail("The title contains a line break.");
 
-  const title = normaliseTitle(candidate);
+  const title = capitaliseFirst(normaliseTitle(candidate));
   if (title === "") return fail("The title is empty.");
   if (title.length > MAX_TITLE_CHARS) {
     return fail(`The title is ${title.length} characters; it must be at most ${MAX_TITLE_CHARS}.`);
