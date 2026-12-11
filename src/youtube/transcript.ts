@@ -37,6 +37,10 @@ export async function fetchTranscript(
   } catch {
     return { kind: "error", message: "invalid caption url" };
   }
+  // The URL comes out of a player response. Only ever follow it to YouTube.
+  if (url.protocol !== "https:" || !/(^|\.)youtube\.com$/.test(url.hostname) || url.port) {
+    return { kind: "error", message: "caption url is not on youtube.com" };
+  }
   // Some clients hand out fmt=srv3 (XML) URLs; set rather than append.
   url.searchParams.set("fmt", "json3");
 
@@ -51,7 +55,8 @@ export async function fetchTranscript(
   } catch (e) {
     return { kind: "error", message: e instanceof Error ? e.message : String(e) };
   }
-  if (!body.trim()) return { kind: "empty" };
+  // A refused request can come back as 200 with no body. That says nothing about the video.
+  if (!body.trim()) return { kind: "error", message: "empty caption response" };
 
   const segments = parseJson3(body);
   if (!segments) return { kind: "error", message: "transcript is not json3" };

@@ -58,7 +58,7 @@ describe("buildTranscriptText: cleaning", () => {
       "utf8",
     );
     const parsed = await fetchTranscript(
-      { baseUrl: "https://x/?a=1", languageCode: "en", kind: "asr" },
+      { baseUrl: "https://www.youtube.com/api/timedtext?a=1", languageCode: "en", kind: "asr" },
       async () => new Response(body),
     );
     if (parsed.kind !== "ok") throw new Error("expected ok");

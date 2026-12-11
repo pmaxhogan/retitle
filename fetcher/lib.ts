@@ -58,6 +58,9 @@ export const MAX_SEGMENTS = 12_000;
 export const BOT_BACKOFF_START_SECONDS = 30 * 60;
 export const BOT_BACKOFF_MAX_SECONDS = 6 * 60 * 60;
 export const AUTH_SLEEP_SECONDS = 10 * 60;
+/** Stop working a batch this long after leasing it (the reservation lasts 10 minutes). */
+export const LEASE_BUDGET_SECONDS = 9 * 60;
+const MAX_TEXT_UNITS = 500;
 const DEFAULT_RETRY_SECONDS = 300;
 const MAX_IDLE_SECONDS = 60 * 60;
 const SERVER_TIMEOUT_MS = 30_000;
@@ -95,11 +98,17 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   }
   const token = env.RETITLE_TOKEN?.trim();
   if (!token) throw new Error("RETITLE_TOKEN is required");
+  const intervalSeconds = intSetting(env, "INTERVAL_SECONDS", 60, 20, 86_400);
+  // The server reserves leased videos for 10 minutes: never lease more than fit in 9.
+  const batch = Math.min(
+    intSetting(env, "BATCH", 5, 1, 20),
+    Math.max(1, Math.floor(LEASE_BUDGET_SECONDS / intervalSeconds)),
+  );
   return {
     url: u.origin,
     token,
-    intervalSeconds: intSetting(env, "INTERVAL_SECONDS", 60, 20, 86_400),
-    batch: intSetting(env, "BATCH", 5, 1, 20),
+    intervalSeconds,
+    batch,
     idleSeconds: intSetting(env, "IDLE_SECONDS", 60, 1, 86_400),
     debug: env.DEBUG === "1",
   };
@@ -191,10 +200,13 @@ export async function supply(cfg: Config, deps: Deps, body: SupplyBody): Promise
 
 // ---------------------------------------------------------------- building the body
 
+/** Cut to max UTF-16 units (the server counts .length), never splitting a surrogate pair. */
 function cut(s: string, max: number): string {
-  // Count code points, so a surrogate pair is never split.
-  const chars = Array.from(s);
-  return chars.length <= max ? s : chars.slice(0, max).join("");
+  if (s.length <= max) return s;
+  let end = max;
+  const last = s.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return s.slice(0, end);
 }
 
 /** Keep every k-th item so the whole list stays covered and the count is at most max. */
@@ -239,7 +251,7 @@ export function buildSupply(
     supply: {
       video,
       track: { languageCode: track.languageCode, kind: track.kind },
-      segments: thin(segments, maxSegments).map((s) => [s.tMs, s.text]),
+      segments: thin(segments, maxSegments).map((s) => [s.tMs, cut(s.text, MAX_TEXT_UNITS)]),
     },
   };
 }
@@ -269,7 +281,13 @@ async function supplyBody(
   ok: Outcome,
 ): Promise<ProcessResult> {
   // A 413 (too_large) is dropped: the segment cap keeps bodies well under the limit.
-  return fromSupply(await supply(cfg, deps, body), ok, true);
+  const r = await supply(cfg, deps, body);
+  if (r.kind === "rejected" || r.kind === "too_large") {
+    const line: Record<string, unknown> = { evt: "supply_rejected", reason: r.kind };
+    if (cfg.debug) line.videoId = body.videoId;
+    deps.log(line);
+  }
+  return fromSupply(r, ok, true);
 }
 
 /** The player says the video is gone or private; any other refusal says nothing about it. */
@@ -286,6 +304,8 @@ export async function processVideo(
   if (player.kind === "bot_check") return { outcome: "bot_check", playerOk: false };
   if (player.kind === "error") {
     if (cfg.debug) deps.log({ evt: "player_error", videoId, message: player.message });
+    // Messages look like "IOS: HTTP 429": a rate limit is handled like a bot check.
+    if (/HTTP 429\b/.test(player.message)) return { outcome: "bot_check", playerOk: false };
     return { outcome: "error", playerOk: false };
   }
   if (player.kind === "unavailable") {
@@ -378,8 +398,13 @@ export async function run(
 
       deps.log({ evt: "leased", count: lease.videos.length });
       let supplied = 0;
-      for (const id of lease.videos) {
+      const leasedAt = deps.now();
+      for (const [index, id] of lease.videos.entries()) {
         if (stopped()) break;
+        if (deps.now() - leasedAt >= LEASE_BUDGET_SECONDS * 1000) {
+          deps.log({ evt: "lease_expired", dropped: lease.videos.length - index });
+          break;
+        }
         const v0 = deps.now();
         const r = await processVideo(cfg, deps, id);
         const line: Record<string, unknown> = {

@@ -73,9 +73,27 @@ describe("fetchTranscript", () => {
     expect(r.kind).toBe("error");
   });
 
-  it("returns empty for an empty body or no segments", async () => {
-    expect((await fetchTranscript(track, once(new Response("")).fn)).kind).toBe("empty");
-    expect((await fetchTranscript(track, once(new Response("  \n")).fn)).kind).toBe("empty");
+  it("treats an empty body as a failed request, not as a video without text", async () => {
+    expect((await fetchTranscript(track, once(new Response("")).fn)).kind).toBe("error");
+    expect((await fetchTranscript(track, once(new Response("  \n")).fn)).kind).toBe("error");
+  });
+
+  it("only follows caption urls to youtube.com over https", async () => {
+    for (const baseUrl of [
+      "http://www.youtube.com/api/timedtext?v=abc",
+      "https://youtube.com.example.org/api/timedtext?v=abc",
+      "https://notyoutube.com/api/timedtext",
+      "https://www.youtube.com:8443/api/timedtext",
+      "https://user@example.org/api/timedtext",
+    ]) {
+      const { fn, urls } = once(new Response("{}"));
+      const r = await fetchTranscript({ ...track, baseUrl }, fn);
+      expect(r.kind).toBe("error");
+      expect(urls).toHaveLength(0);
+    }
+  });
+
+  it("returns empty for a transcript with no segments", async () => {
     const noSegs = JSON.stringify({ events: [{ tStartMs: 0, id: 1 }] });
     expect((await fetchTranscript(track, once(new Response(noSegs)).fn)).kind).toBe("empty");
     const blank = JSON.stringify({

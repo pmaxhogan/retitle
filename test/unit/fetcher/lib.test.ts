@@ -112,6 +112,15 @@ describe("readConfig", () => {
     });
     expect(c).toMatchObject({ intervalSeconds: 20, batch: 20, idleSeconds: 5, debug: true });
   });
+  it("clamps the batch so it fits in the 10 minute reservation", () => {
+    const at = (INTERVAL_SECONDS: string, BATCH?: string) =>
+      readConfig({ ...base, INTERVAL_SECONDS, BATCH }).batch;
+    expect(at("60", "20")).toBe(9);
+    expect(at("180", "5")).toBe(3);
+    expect(at("20", "20")).toBe(20);
+    expect(at("600", "5")).toBe(1);
+    expect(at("60")).toBe(5);
+  });
   it("rejects missing and invalid values", () => {
     expect(() => readConfig({ RETITLE_TOKEN: "t" })).toThrow(/RETITLE_URL/);
     expect(() => readConfig({ RETITLE_URL: "https://x.example" })).toThrow(/RETITLE_TOKEN/);
@@ -195,6 +204,26 @@ describe("buildSupply", () => {
       "MUSIC_VIDEO_TYPE_OMV",
     );
     expect(v({}).musicVideoType).toBeNull();
+  });
+  it("cuts by UTF-16 length without splitting a surrogate pair", () => {
+    const emoji = String.fromCodePoint(0x1f600);
+    const text = "a".repeat(499) + emoji + "tail";
+    const b = buildSupply("MMzDZi_nZFo", ok({ title: text }) as never, track, [
+      { tMs: 0, text },
+      { tMs: 1, text: "b".repeat(500) },
+    ]);
+    const seg = (b.supply.segments as [number, string][])[0]?.[1] ?? "";
+    expect(seg).toBe("a".repeat(499));
+    expect((b.supply.segments as [number, string][])[1]?.[1]).toHaveLength(500);
+    expect((b.supply.video as { title: string }).title).toBe("a".repeat(300));
+    const long = emoji.repeat(200); // 400 units
+    const t = (
+      buildSupply("MMzDZi_nZFo", ok({ title: long }) as never, null, []).supply.video as {
+        title: string;
+      }
+    ).title;
+    expect(t).toHaveLength(300);
+    expect(t).toBe(emoji.repeat(150));
   });
   it("omits isCrawlable when the response had none", () => {
     const b = buildSupply("MMzDZi_nZFo", ok({ isCrawlable: null }) as never, track, []);
@@ -332,6 +361,27 @@ describe("processVideo", () => {
       playerOk: false,
     });
     expect(env.posted()).toHaveLength(0);
+  });
+  it("handles an HTTP 429 from the player like a bot check", async () => {
+    const env = makeEnv({ player: () => json({}, 429), titles: okTitles });
+    expect(await processVideo(cfg, env.deps, id)).toEqual({
+      outcome: "bot_check",
+      playerOk: false,
+    });
+    expect(env.posted()).toHaveLength(0);
+  });
+  it("logs a rejected supply as its own event, with the id only when debugging", async () => {
+    const mk = () =>
+      makeEnv({
+        player: () => json(fixture("player-no-captions.json")),
+        titles: () => json({ error: "bad_supply" }, 400),
+      });
+    const env = mk();
+    await processVideo(cfg, env.deps, id);
+    expect(env.logs).toEqual([{ evt: "supply_rejected", reason: "rejected" }]);
+    const dbg = mk();
+    await processVideo({ ...cfg, debug: true }, dbg.deps, id);
+    expect(dbg.logs[0]).toMatchObject({ evt: "supply_rejected", videoId: id });
   });
   it("returns error without supplying when the player fails", async () => {
     const env = makeEnv({ player: () => json({}, 500), titles: okTitles });
@@ -499,6 +549,24 @@ describe("run", () => {
     expect(env.sleeps).toEqual([
       1_800_000, 3_600_000, 7_200_000, 14_400_000, 21_600_000, 21_600_000, 21_600_000, 21_600_000,
     ]);
+  });
+
+  it("drops the rest of a batch once 9 minutes have passed since the lease", async () => {
+    const many = Array.from({ length: 10 }, () => "4pNhtYrmY68");
+    const env = makeEnv({
+      wanted: wantedWith(many),
+      player: () => json(fixture("player-no-captions.json")),
+      titles: okTitles,
+    });
+    let t = 1_000_000;
+    env.deps.now = () => t;
+    env.deps.sleep = async (ms) => {
+      env.sleeps.push(ms);
+      t += ms;
+    };
+    await run({ ...cfg, batch: 10 }, env.deps, { maxLoops: 1 });
+    expect(env.posted()).toHaveLength(9);
+    expect(env.logs).toContainEqual({ evt: "lease_expired", dropped: 1 });
   });
 
   it("sleeps 10 minutes on an auth failure and keeps going", async () => {
