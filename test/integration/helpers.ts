@@ -21,14 +21,18 @@ export const LIMITS: GenLimits = {
   publicGenPerAddressPerDay: 100,
   ytFetchPerMin: 1000,
   dailyGenBudget: 100_000,
+  supplyPerMin: 100,
+  supplyPerDay: 1000,
+  wantedMax: 5000,
 };
 
 export const store = () => getStore(env);
 
 export async function newToken(
   label = "test",
+  role: "reader" | "supplier" | "fetcher" = "supplier",
 ): Promise<{ id: string; token: string; hash: string }> {
-  const made = await store().createToken(label, NOW);
+  const made = await store().createToken(label, NOW, role);
   return { ...made, hash: await sha256Hex(made.token) };
 }
 
@@ -128,7 +132,7 @@ export async function dumpStore(): Promise<string> {
   const { runInDurableObject } = await import("cloudflare:test");
   return runInDurableObject(store(), (_instance, state) => {
     const parts: string[] = [];
-    for (const table of ["titles", "tokens", "counters", "kv"]) {
+    for (const table of ["titles", "tokens", "wanted", "counters", "kv"]) {
       parts.push(JSON.stringify(state.storage.sql.exec(`SELECT * FROM ${table}`).toArray()));
     }
     return parts.join("\n");

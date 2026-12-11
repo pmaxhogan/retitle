@@ -28,9 +28,11 @@ code { background: #8882; padding: .1rem .3rem; word-break: break-all; }
 <pre id="stats" class="muted">loading</pre>
 
 <h2>Tokens</h2>
-<form id="create"><input id="label" placeholder="label" maxlength="80" required> <button>Create token</button></form>
+<form id="create"><input id="label" placeholder="label" maxlength="80" required>
+  <select id="role"><option value="reader">reader</option><option value="supplier" selected>supplier</option><option value="fetcher">fetcher</option></select>
+  <button>Create token</button></form>
 <p id="fresh" hidden>Copy it now, it is not shown again: <code id="fresh-token"></code></p>
-<table><thead><tr><th>Id</th><th>Label</th><th>Created</th><th>Status</th><th></th></tr></thead>
+<table><thead><tr><th>Id</th><th>Label</th><th>Role</th><th>Created</th><th>Status</th><th></th></tr></thead>
 <tbody id="tokens"></tbody></table>
 
 <h2>Purge a video</h2>
@@ -72,6 +74,7 @@ async function refresh() {
       const row = document.createElement("tr");
       cell(row, t.id);
       cell(row, t.label);
+      cell(row, t.role);
       cell(row, new Date(t.createdAt * 1000).toISOString());
       cell(row, t.revokedAt ? "revoked" : "active");
       const action = cell(row, "");
@@ -93,7 +96,7 @@ $("save").addEventListener("click", () => { sessionStorage.setItem("retitle-admi
 $("create").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
-    const made = await api("/admin/api/tokens", "POST", { label: $("label").value });
+    const made = await api("/admin/api/tokens", "POST", { label: $("label").value, role: $("role").value });
     $("fresh-token").textContent = made.token;
     $("fresh").hidden = false;
     $("label").value = "";

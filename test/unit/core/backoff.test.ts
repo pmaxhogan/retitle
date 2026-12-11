@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { breakerDuration, errorBackoff, noneBackoff } from "../../../src/store/backoff.ts";
+import {
+  breakerDuration,
+  errorBackoff,
+  leaseBackoff,
+  noneBackoff,
+} from "../../../src/store/backoff.ts";
 
 const MIN = 60;
 const HOUR = 3600;
@@ -41,18 +46,40 @@ describe("errorBackoff", () => {
 });
 
 describe("breakerDuration", () => {
-  it("starts at 5 minutes, doubles, and stops at an hour", () => {
-    expect([1, 2, 3, 4, 5, 20].map(breakerDuration)).toEqual([
-      5 * MIN,
+  it("starts at 10 minutes, doubles, and stops at 6 hours", () => {
+    expect([1, 2, 3, 4, 5, 6, 7, 8, 99].map(breakerDuration)).toEqual([
       10 * MIN,
       20 * MIN,
       40 * MIN,
-      HOUR,
-      HOUR,
+      80 * MIN,
+      160 * MIN,
+      320 * MIN,
+      6 * HOUR,
+      6 * HOUR,
+      6 * HOUR,
     ]);
   });
 
   it("treats a count below one as the first block", () => {
-    expect(breakerDuration(0)).toBe(5 * MIN);
+    expect(breakerDuration(0)).toBe(10 * MIN);
+  });
+});
+
+describe("leaseBackoff", () => {
+  it("is 10 minutes after the first lease, doubles, and stops at 6 hours", () => {
+    expect([1, 2, 3, 4, 5, 6, 7, 99].map(leaseBackoff)).toEqual([
+      10 * MIN,
+      20 * MIN,
+      40 * MIN,
+      80 * MIN,
+      160 * MIN,
+      320 * MIN,
+      6 * HOUR,
+      6 * HOUR,
+    ]);
+  });
+
+  it("treats a count below one as the first lease", () => {
+    expect(leaseBackoff(0)).toBe(10 * MIN);
   });
 });

@@ -5,6 +5,7 @@ import {
   errorJson,
   json,
   parseIntVar,
+  readBounded,
   readJsonObject,
   readLimited,
   sleep,
@@ -114,5 +115,14 @@ describe("parseIntVar", () => {
 describe("sleep", () => {
   it("resolves after the delay", async () => {
     await expect(sleep(1)).resolves.toBeUndefined();
+  });
+});
+
+describe("readBounded", () => {
+  it("tells a too-large body apart from a bad one", async () => {
+    expect(await readBounded(post("hello"), 10)).toEqual({ text: "hello" });
+    expect(await readBounded(post("x".repeat(11)), 10)).toBe("too_large");
+    expect(await readBounded(post("x", { "content-length": "999" }), 10)).toBe("too_large");
+    expect(await readBounded(new Request("https://x.test/"), 10)).toEqual({ text: "" });
   });
 });

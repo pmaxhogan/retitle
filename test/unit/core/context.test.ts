@@ -23,6 +23,9 @@ describe("genLimits", () => {
           PUBLIC_GEN_PER_ADDRESS_PER_DAY: "5",
           YT_FETCH_PER_MIN: "6",
           DAILY_GEN_BUDGET: "7",
+          SUPPLY_PER_TOKEN_PER_MIN: "8",
+          SUPPLY_PER_TOKEN_PER_DAY: "9",
+          WANTED_MAX: "10",
         }),
       ),
     ).toEqual({
@@ -31,6 +34,9 @@ describe("genLimits", () => {
       publicGenPerAddressPerDay: 5,
       ytFetchPerMin: 6,
       dailyGenBudget: 7,
+      supplyPerMin: 8,
+      supplyPerDay: 9,
+      wantedMax: 10,
     });
   });
 
@@ -39,8 +45,11 @@ describe("genLimits", () => {
       genPerMin: 30,
       genPerDay: 2000,
       publicGenPerAddressPerDay: 40,
-      ytFetchPerMin: 90,
+      ytFetchPerMin: 6,
       dailyGenBudget: 20000,
+      supplyPerMin: 20,
+      supplyPerDay: 1000,
+      wantedMax: 5000,
     });
   });
 });

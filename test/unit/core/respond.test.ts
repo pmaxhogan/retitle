@@ -2,14 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   beginToResponse,
-  finishToResponse,
   generateJson,
   pausedJson,
   pendingJson,
   PENDING_RETRY_SEC,
   rateLimitedJson,
 } from "../../../src/api/respond.ts";
-import type { BeginResult, FinishResult } from "../../../src/store/types.ts";
+import type { BeginResult, SupplyBeginResult } from "../../../src/store/types.ts";
 
 const NOW = 1_800_000_000;
 
@@ -21,6 +20,13 @@ async function read(
 }
 
 describe("generateJson", () => {
+  it("answers need with 200", async () => {
+    expect(await read(generateJson({ status: "need", retryAfter: NOW + 60 }))).toMatchObject({
+      status: 200,
+      body: { status: "need", retryAfter: NOW + 60 },
+    });
+  });
+
   it("answers ok and none with 200 and pending with 202", async () => {
     expect(await read(generateJson({ status: "ok", title: "T" }))).toMatchObject({
       status: 200,
@@ -59,44 +65,19 @@ describe("error responses", () => {
   });
 });
 
-describe("finishToResponse", () => {
-  it("maps a stored verdict to a 200", async () => {
-    const ok: FinishResult = { kind: "response", response: { status: "ok", title: "T" } };
-    expect(await read(finishToResponse(ok))).toMatchObject({ status: 200, body: { status: "ok" } });
-    const none: FinishResult = {
-      kind: "response",
-      response: { status: "none", reason: "no_transcript", retryAfter: NOW + 900 },
-    };
-    expect((await read(finishToResponse(none))).body).toEqual({
-      status: "none",
-      reason: "no_transcript",
-      retryAfter: NOW + 900,
-    });
-  });
-
-  it("maps a block to 503 paused with the breaker time", async () => {
-    expect(await read(finishToResponse({ kind: "paused", retryAfterSec: 600 }))).toEqual({
-      status: 503,
-      body: { error: "paused" },
-      retry: "600",
-    });
-  });
-});
-
 describe("beginToResponse", () => {
-  const cases: [BeginResult, number | null][] = [
+  const cases: [Exclude<BeginResult | SupplyBeginResult, { kind: "go" }>, number][] = [
     [{ kind: "unauthorized" }, 401],
     [{ kind: "rate_limited", retryAfterSec: 30 }, 429],
     [{ kind: "paused", retryAfterSec: 30 }, 503],
+    [{ kind: "forbidden" }, 403],
+    [{ kind: "need", retryAfterSec: 60 }, 200],
     [{ kind: "cached", response: { status: "ok", title: "T" } }, 200],
     [{ kind: "inflight", retryAfterSec: 10 }, 202],
-    [{ kind: "go" }, null],
   ];
   for (const [result, status] of cases) {
     it(`maps ${result.kind}`, async () => {
-      const res = beginToResponse(result, NOW);
-      if (status === null) expect(res).toBeNull();
-      else expect((await read(res)).status).toBe(status);
+      expect((await read(beginToResponse(result, NOW))).status).toBe(status);
     });
   }
 
@@ -107,5 +88,17 @@ describe("beginToResponse", () => {
     expect((await read(beginToResponse({ kind: "paused", retryAfterSec: 7 }, NOW))).retry).toBe(
       "7",
     );
+  });
+});
+
+describe("beginToResponse need and forbidden", () => {
+  it("gives need an absolute retry time and forbidden the supply error", async () => {
+    expect((await read(beginToResponse({ kind: "need", retryAfterSec: 90 }, NOW))).body).toEqual({
+      status: "need",
+      retryAfter: NOW + 90,
+    });
+    expect((await read(beginToResponse({ kind: "forbidden" }, NOW))).body).toEqual({
+      error: "supply_not_allowed",
+    });
   });
 });

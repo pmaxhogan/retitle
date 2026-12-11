@@ -213,7 +213,7 @@ describe("tokens", () => {
 
     const listed = await body((await call(h.deps, asAdmin("GET", "/api/tokens"))).res);
     expect(listed["tokens"]).toEqual([
-      { id: made["id"], label: "my phone", createdAt: NOW, revokedAt: null },
+      { id: made["id"], label: "my phone", role: "supplier", createdAt: NOW, revokedAt: null },
     ]);
     expect(JSON.stringify(listed)).not.toContain(made["token"]);
 
@@ -320,7 +320,7 @@ describe("preview", () => {
     expect(h.llm.requests[0]?.req.originalTitle).toBe("Original Title");
 
     const stats = await store().stats(NOW);
-    expect(stats.titles).toEqual({ ok: 0, none: {}, pending: 0 });
+    expect(stats.titles).toMatchObject({ ok: 0, none: {}, pending: 0 });
     expect(stats.today.generations).toBe(0);
   });
 
@@ -497,5 +497,81 @@ describe("preview", () => {
     const h = harness({ youtube });
     await preview(h, { videoId: ID });
     expect(youtube.calls).toEqual(["player", "eligibility", "track", "transcript", "text"]);
+  });
+});
+
+describe("token roles", () => {
+  it("creates a token with the asked role, supplier by default, and lists it", async () => {
+    const h = harness();
+    const made = await body(
+      (await call(h.deps, asAdmin("POST", "/api/tokens", { label: "home", role: "fetcher" }))).res,
+    );
+    expect(made).toMatchObject({ label: "home", role: "fetcher" });
+    const plain = await body(
+      (await call(h.deps, asAdmin("POST", "/api/tokens", { label: "phone" }))).res,
+    );
+    expect(plain["role"]).toBe("supplier");
+    const reader = await body(
+      (await call(h.deps, asAdmin("POST", "/api/tokens", { label: "tv", role: "reader" }))).res,
+    );
+    expect(reader["role"]).toBe("reader");
+
+    const listed = await body((await call(h.deps, asAdmin("GET", "/api/tokens"))).res);
+    expect(listed["tokens"].map((t: { role: string }) => t.role).sort()).toEqual([
+      "fetcher",
+      "reader",
+      "supplier",
+    ]);
+  });
+
+  it("refuses an unknown role", async () => {
+    const h = harness();
+    for (const role of ["admin", 5, null, ""]) {
+      const { res } = await call(h.deps, asAdmin("POST", "/api/tokens", { label: "x", role }));
+      expect(res.status, String(role)).toBe(400);
+      expect(await body(res)).toEqual({ error: "bad_role" });
+    }
+    expect(await store().listTokens()).toEqual([]);
+  });
+
+  it("applies the role: a reader token cannot supply, a fetcher token can lease", async () => {
+    const h = harness();
+    const reader = await body(
+      (await call(h.deps, asAdmin("POST", "/api/tokens", { label: "r", role: "reader" }))).res,
+    );
+    const fetcher = await body(
+      (await call(h.deps, asAdmin("POST", "/api/tokens", { label: "f", role: "fetcher" }))).res,
+    );
+    expect((await call(h.deps, get("/v1/wanted", reader["token"]))).res.status).toBe(403);
+    expect((await call(h.deps, get("/v1/wanted", fetcher["token"]))).res.status).toBe(200);
+  });
+
+  it("offers the roles on the page", async () => {
+    const h = harness();
+    const html = await (await call(h.deps, get("/admin"))).res.text();
+    for (const role of ["reader", "supplier", "fetcher"]) expect(html).toContain(`value="${role}"`);
+  });
+});
+
+describe("queue and sources in stats and purge", () => {
+  it("shows the wanted queue and titles by source", async () => {
+    const h = harness({ youtube: fakeYouTube({ player: { kind: "bot_check" } }) });
+    const t = await newToken();
+    await call(h.deps, send("POST", "/v1/titles", { videoId: ID }, t.token));
+    await store().enqueueWanted(["f0000000001"], "feed", 0, NOW);
+    const stats = await body((await call(h.deps, asAdmin("GET", "/api/stats"))).res);
+    expect(stats["wanted"]).toEqual({ ondemand: 1, push: 0, feed: 1, leased: 0 });
+    expect(stats["titles"]["source"]).toEqual({ server: 0, supplied: 0 });
+  });
+
+  it("purges a video from the queue too", async () => {
+    const h = harness();
+    await store().enqueueWanted([ID], "feed", 0, NOW);
+    expect(
+      await body((await call(h.deps, asAdmin("POST", "/api/purge", { videoId: ID }))).res),
+    ).toEqual({
+      purged: true,
+    });
+    expect((await store().stats(NOW)).wanted.feed).toBe(0);
   });
 });

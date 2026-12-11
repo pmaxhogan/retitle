@@ -1,6 +1,8 @@
 import { admin } from "./api/admin.ts";
 import { makeCtx, type Ctx, type Deps } from "./api/context.ts";
-import { generate, health, lookup } from "./api/public.ts";
+import { generate, health, lookup, wanted } from "./api/public.ts";
+import { clockSeconds } from "./api/context.ts";
+import { runTick } from "./api/tick.ts";
 import type { Env } from "./env.ts";
 import { llm, makeProviders } from "./llm/index.ts";
 import { errorJson } from "./util/http.ts";
@@ -8,6 +10,7 @@ import { youtube } from "./youtube/index.ts";
 
 export { Store } from "./store/store.ts";
 export type { Deps } from "./api/context.ts";
+export { runTick } from "./api/tick.ts";
 
 const NOT_FOUND = () => errorJson(404, "not_found");
 const WRONG_METHOD = (allow: string) => errorJson(405, "method_not_allowed", { allow });
@@ -21,6 +24,9 @@ async function route(c: Ctx): Promise<Response> {
   }
   if (pathname === "/v1/titles") {
     return method === "POST" ? generate(c) : WRONG_METHOD("POST");
+  }
+  if (pathname === "/v1/wanted") {
+    return method === "GET" ? wanted(c) : WRONG_METHOD("GET");
   }
   const prefix = /^\/v1\/titles\/([^/]+)$/.exec(pathname)?.[1];
   if (prefix !== undefined) {
@@ -48,6 +54,18 @@ export function createHandler(deps: Deps): ExportedHandler<Env> {
         );
         return errorJson(500, "internal");
       }
+    },
+    async scheduled(_controller, env, exec) {
+      exec.waitUntil(
+        runTick(env, deps, clockSeconds(deps)).catch((error: unknown) => {
+          console.error(
+            JSON.stringify({
+              evt: "tick_failed",
+              message: error instanceof Error ? error.message : "unknown",
+            }),
+          );
+        }),
+      );
     },
   };
 }

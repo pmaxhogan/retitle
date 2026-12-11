@@ -43,17 +43,26 @@ export interface Ctx {
   now(): number;
 }
 
+/** The injected fetch, or the global one wrapped so it keeps its binding. */
+export function resolveFetch(deps: Deps): FetchFn {
+  return deps.fetchFn ?? ((input, init) => fetch(input, init));
+}
+
+/** Unix seconds from the injected clock. */
+export function clockSeconds(deps: Deps): number {
+  return Math.floor((deps.now ?? Date.now)() / 1000);
+}
+
 export function makeCtx(request: Request, env: Env, exec: ExecutionContext, deps: Deps): Ctx {
-  const clock = deps.now ?? Date.now;
   return {
     request,
     url: new URL(request.url),
     env,
     exec,
     deps,
-    fetchFn: deps.fetchFn ?? ((input, init) => fetch(input, init)),
+    fetchFn: resolveFetch(deps),
     timing: { ...DEFAULT_TIMING, ...deps.timing },
-    now: () => Math.floor(clock() / 1000),
+    now: () => clockSeconds(deps),
   };
 }
 
@@ -66,7 +75,10 @@ export function genLimits(env: Env): GenLimits {
     genPerMin: parseIntVar(env.GEN_PER_TOKEN_PER_MIN, 30),
     genPerDay: parseIntVar(env.GEN_PER_TOKEN_PER_DAY, 2000),
     publicGenPerAddressPerDay: parseIntVar(env.PUBLIC_GEN_PER_ADDRESS_PER_DAY, 40),
-    ytFetchPerMin: parseIntVar(env.YT_FETCH_PER_MIN, 90),
+    ytFetchPerMin: parseIntVar(env.YT_FETCH_PER_MIN, 6),
     dailyGenBudget: parseIntVar(env.DAILY_GEN_BUDGET, 20000),
+    supplyPerMin: parseIntVar(env.SUPPLY_PER_TOKEN_PER_MIN, 20),
+    supplyPerDay: parseIntVar(env.SUPPLY_PER_TOKEN_PER_DAY, 1000),
+    wantedMax: parseIntVar(env.WANTED_MAX, 5000),
   };
 }

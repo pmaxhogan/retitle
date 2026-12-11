@@ -4,8 +4,10 @@ import {
   MIN_SPEECH_CHARS,
   prepare,
   runPipeline,
+  runSupplied,
   type PipelineDeps,
 } from "../../../src/pipeline.ts";
+import type { CaptionTrack, SupplyData, VideoInfo } from "../../../src/types.ts";
 import { sha256Hex } from "../../../src/util/hash.ts";
 import { dearrowFetch, fakeLlm, fakeYouTube, PROVIDER, TRACK, videoInfo } from "./fakes.ts";
 
@@ -279,7 +281,7 @@ describe("generation log line", () => {
   it("holds nothing that identifies a caller", async () => {
     await runPipeline(ID, deps());
     expect(Object.keys(parsed()).sort()).toEqual(
-      ["chars", "evt", "model", "ms", "outcome", "provider", "track"].sort(),
+      ["chars", "evt", "model", "ms", "outcome", "provider", "source", "track"].sort(),
     );
   });
 });
@@ -316,5 +318,181 @@ describe("prepare", () => {
       deps({ youtube: fakeYouTube({ player: { kind: "bot_check" } }) }),
     );
     expect(out.info).toBeUndefined();
+  });
+});
+
+describe("runSupplied", () => {
+  const video = {
+    title: "Original Title",
+    author: "A Channel",
+    channelId: "UC123",
+    lengthSeconds: 600,
+    viewCount: 1000,
+    keywords: ["one"],
+    shortDescription: "About things.",
+    isLive: false,
+    isLiveContent: false,
+    isUpcoming: false,
+    isPrivate: false,
+    isCrawlable: true,
+    musicVideoType: null as string | null,
+  };
+  const supplied = (over: Partial<SupplyData & { video: typeof video }> = {}): SupplyData =>
+    ({
+      video,
+      track: { languageCode: "de", kind: "manual" },
+      segments: [{ tMs: 0, text: "hallo welt" }],
+      ...over,
+    }) as SupplyData;
+
+  it("titles from supplied data without any YouTube request", async () => {
+    const youtube = fakeYouTube();
+    youtube.pickTrack = (tracks) => tracks[0] ?? null;
+    const llm = fakeLlm();
+    const out = await runSupplied(ID, supplied(), deps({ youtube, llm }));
+    expect(out).toEqual({
+      kind: "ok",
+      title: "A Fine Title",
+      language: "de",
+      provider: "workers-ai",
+      model: "m1",
+      track: "manual",
+    });
+    // Overridden pickTrack is not recorded by the fake; no player or transcript call happens.
+    expect(youtube.calls).toEqual(["eligibility", "text"]);
+    expect(llm.requests[0]?.req).toMatchObject({
+      language: "de",
+      originalTitle: "Original Title",
+      channel: "A Channel",
+      keywords: ["one"],
+      description: "About things.",
+    });
+  });
+
+  it("builds a VideoInfo from the supply for the eligibility check", async () => {
+    const youtube = fakeYouTube();
+    let seen: VideoInfo | undefined;
+    youtube.checkEligibility = (info) => {
+      seen = info;
+      return { eligible: true };
+    };
+    let tracks: CaptionTrack[] = [];
+    youtube.pickTrack = (t) => {
+      tracks = t;
+      return t[0] ?? null;
+    };
+    await runSupplied(ID, supplied(), deps({ youtube }));
+    expect(seen).toMatchObject({
+      videoId: ID,
+      title: "Original Title",
+      lengthSeconds: 600,
+      viewCount: 1000,
+      isCrawlable: true,
+      musicVideoType: null,
+    });
+    expect(tracks).toEqual([{ baseUrl: "", languageCode: "de", kind: "manual" }]);
+  });
+
+  it("passes the supplied music type to the eligibility check", async () => {
+    const youtube = fakeYouTube();
+    let seen: VideoInfo | undefined;
+    youtube.checkEligibility = (info) => {
+      seen = info;
+      return { eligible: true };
+    };
+    const music = supplied({ video: { ...video, musicVideoType: "MUSIC_VIDEO_TYPE_ATV" } });
+    await runSupplied(ID, music, deps({ youtube }));
+    expect(seen?.musicVideoType).toBe("MUSIC_VIDEO_TYPE_ATV");
+  });
+
+  it("still asks DeArrow, and stops for a community title or an unreachable DeArrow", async () => {
+    const llm = fakeLlm();
+    const communityFetch = () =>
+      Promise.resolve(
+        new Response(JSON.stringify({ [ID]: { titles: [{ title: "t", votes: 1 }] } })),
+      );
+    expect(await runSupplied(ID, supplied(), deps({ fetchFn: communityFetch, llm }))).toEqual(
+      none("community", "community_title", DAY),
+    );
+    expect(
+      await runSupplied(ID, supplied(), deps({ fetchFn: dearrowFetch(503).fetchFn, llm })),
+    ).toEqual(none("failed", "dearrow_unreachable", 5 * MIN));
+    expect(llm.requests).toHaveLength(0);
+  });
+
+  it("makes an unavailable video ineligible for a week, after the DeArrow check", async () => {
+    const dearrow = dearrowFetch(404);
+    const youtube = fakeYouTube();
+    expect(
+      await runSupplied(ID, { unavailable: true }, deps({ fetchFn: dearrow.fetchFn, youtube })),
+    ).toEqual(none("ineligible", "unavailable", 7 * DAY));
+    expect(dearrow.calls).toHaveLength(1);
+    expect(youtube.calls).toEqual([]);
+  });
+
+  it("applies the eligibility rules to the supplied details", async () => {
+    const youtube = fakeYouTube({
+      eligibility: { eligible: false, reason: "unlisted", retryAfterSec: 7 * DAY },
+    });
+    expect(await runSupplied(ID, supplied(), deps({ youtube }))).toEqual(
+      none("ineligible", "unlisted", 7 * DAY),
+    );
+  });
+
+  it("reports no track and an empty track as no_transcript", async () => {
+    const noTrack = supplied({ track: null, segments: [] });
+    const youtube = fakeYouTube();
+    youtube.pickTrack = () => null;
+    expect(await runSupplied(ID, noTrack, deps({ youtube }))).toEqual(
+      none("no_transcript", "no_track", 15 * MIN),
+    );
+    expect(await runSupplied(ID, supplied({ segments: [] }), deps())).toEqual(
+      none("no_transcript", "empty_track", 15 * MIN),
+    );
+  });
+
+  it("declines thin speech and maps model results like the server path", async () => {
+    const thin = fakeYouTube({ text: { text: "um", speechChars: 5, sampled: false } });
+    expect(await runSupplied(ID, supplied(), deps({ youtube: thin }))).toEqual(
+      none("declined", "thin_transcript", 30 * DAY),
+    );
+    const failed = fakeLlm({ kind: "error", message: "down" });
+    expect(await runSupplied(ID, supplied(), deps({ llm: failed }))).toEqual(
+      none("failed", "down", 5 * MIN),
+    );
+  });
+
+  it("logs the source as supplied, with no video id", async () => {
+    await runSupplied(ID, supplied(), deps());
+    const line = JSON.parse(logs[0] ?? "{}") as Record<string, unknown>;
+    expect(line["source"]).toBe("supplied");
+    expect(logs.join("")).not.toContain(ID);
+  });
+
+  it("logs the source as server for the server path", async () => {
+    await runPipeline(ID, deps());
+    expect((JSON.parse(logs[0] ?? "{}") as Record<string, unknown>)["source"]).toBe("server");
+  });
+});
+
+describe("probe", () => {
+  it("records whether YouTube answered the player request", async () => {
+    const answered = async (player: Parameters<typeof fakeYouTube>[0]) => {
+      const probe = { playerOk: false };
+      await runPipeline(ID, deps({ youtube: fakeYouTube(player), probe }));
+      return probe.playerOk;
+    };
+    expect(await answered({})).toBe(true);
+    expect(
+      await answered({ player: { kind: "unavailable", status: "ERROR", reason: "gone" } }),
+    ).toBe(true);
+    expect(await answered({ player: { kind: "bot_check" } })).toBe(false);
+    expect(await answered({ player: { kind: "error", message: "5xx" } })).toBe(false);
+  });
+
+  it("is left alone by a supplied run", async () => {
+    const probe = { playerOk: false };
+    await runSupplied(ID, { unavailable: true }, deps({ probe }));
+    expect(probe.playerOk).toBe(false);
   });
 });

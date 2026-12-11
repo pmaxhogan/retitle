@@ -1,0 +1,56 @@
+/**
+ * The Store's SQLite schema as an ordered list of steps. `schema_version` in the kv table
+ * says how many have run; a new deployment runs them all, an old one only the missing ones.
+ * Never edit a step that has shipped: add the next one.
+ */
+const STEPS: ((sql: SqlStorage) => void)[] = [
+  // v1: the first deployed schema.
+  (sql) => {
+    sql.exec(`CREATE TABLE IF NOT EXISTS titles (
+      video_id TEXT PRIMARY KEY, key TEXT NOT NULL, prefix TEXT NOT NULL, status TEXT NOT NULL,
+      title TEXT, reason TEXT, detail TEXT, language TEXT, provider TEXT, model TEXT, track TEXT,
+      prompt_version INTEGER, attempts INTEGER NOT NULL DEFAULT 0, retry_after INTEGER,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
+    sql.exec("CREATE INDEX IF NOT EXISTS titles_prefix ON titles (prefix)");
+    sql.exec(`CREATE TABLE IF NOT EXISTS tokens (
+      id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, label TEXT NOT NULL,
+      created_at INTEGER NOT NULL, revoked_at INTEGER)`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS counters (
+      key TEXT NOT NULL, win INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (key, win))`);
+  },
+  // v2: token roles, where a title came from, and the wanted queue.
+  (sql) => {
+    addColumn(sql, "titles", "source", "TEXT NOT NULL DEFAULT 'server'");
+    addColumn(sql, "tokens", "role", "TEXT NOT NULL DEFAULT 'supplier'");
+    sql.exec(`CREATE TABLE IF NOT EXISTS wanted (
+      video_id TEXT PRIMARY KEY, origin TEXT NOT NULL, not_before INTEGER NOT NULL,
+      leased_until INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL)`);
+  },
+];
+
+export const SCHEMA_VERSION = STEPS.length;
+
+function addColumn(sql: SqlStorage, table: string, column: string, definition: string): void {
+  const have = sql
+    .exec<{ name: string }>(`SELECT name FROM pragma_table_info('${table}')`)
+    .toArray()
+    .some((c) => c.name === column);
+  if (!have) sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
+/** Brings the database up to the newest schema. Safe to run on every start. */
+export function migrate(sql: SqlStorage): void {
+  sql.exec("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  const row = sql
+    .exec<{ value: string }>("SELECT value FROM kv WHERE key = 'schema_version'")
+    .toArray()[0];
+  const current = Number(row?.value ?? 0);
+  for (let version = Number.isInteger(current) ? current : 0; version < STEPS.length; version++) {
+    STEPS[version]?.(sql);
+    sql.exec(
+      "INSERT OR REPLACE INTO kv (key, value) VALUES ('schema_version', ?)",
+      String(version + 1),
+    );
+  }
+}

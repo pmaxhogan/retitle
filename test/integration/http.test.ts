@@ -297,7 +297,11 @@ describe("POST /v1/titles: generation", () => {
     );
     expect(await body(res)).toMatchObject({ status: "none", reason: "failed" });
     await settled();
-    expect((await store().stats(NOW)).titles).toEqual({ ok: 0, none: { failed: 1 }, pending: 0 });
+    expect((await store().stats(NOW)).titles).toMatchObject({
+      ok: 0,
+      none: { failed: 1 },
+      pending: 0,
+    });
   });
 
   it("finishes the row even when building providers throws", async () => {
@@ -337,20 +341,20 @@ describe("POST /v1/titles: generation", () => {
     expect(logged.join("\n")).not.toContain(t.token);
   });
 
-  it("opens the breaker on a bot check and then pauses other videos without calling YouTube", async () => {
+  it("answers need on a bot check, queues the video, and keeps answering need without calling YouTube", async () => {
     const h = harness({ youtube: fakeYouTube({ player: { kind: "bot_check" } }) });
     const t = await newToken();
     const first = await call(h.deps, send("POST", "/v1/titles", { videoId: ID }, t.token));
-    expect(first.res.status).toBe(503);
-    expect(await body(first.res)).toEqual({ error: "paused" });
-    expect(first.res.headers.get("retry-after")).toBe("300");
+    expect(first.res.status).toBe(200);
+    expect(await body(first.res)).toEqual({ status: "need", retryAfter: NOW + 300 });
 
     const youtubeCalls = h.youtube.calls.length;
     const second = await call(h.deps, send("POST", "/v1/titles", { videoId: OTHER }, t.token));
-    expect(second.res.status).toBe(503);
-    expect(Number(second.res.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(second.res.status).toBe(200);
+    expect(await body(second.res)).toMatchObject({ status: "need" });
     expect(h.youtube.calls).toHaveLength(youtubeCalls);
-    // Lookups keep working while generation is paused.
+    expect((await store().stats(NOW)).wanted.ondemand).toBe(2);
+    // Lookups keep working while generation waits for a supplier.
     expect((await call(h.deps, get("/v1/titles/abcd", t.token))).res.status).toBe(200);
   });
 
@@ -375,7 +379,7 @@ describe("POST /v1/titles: generation", () => {
     ).toBe(200);
   });
 
-  it("pauses when the global budget is spent", async () => {
+  it("pauses (503) when the daily budget is spent, even with the breaker open", async () => {
     const h = harness();
     const t = await newToken();
     const { res } = await call(h.deps, send("POST", "/v1/titles", { videoId: ID }, t.token), {

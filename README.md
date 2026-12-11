@@ -29,13 +29,49 @@ a community title.
 The whole round trip is usually about a second. The full contract is in
 [docs/protocol.md](docs/protocol.md).
 
+### When YouTube turns the server away
+
+YouTube often answers a data centre with "Sign in to confirm you're not a bot". The server
+does not try to get around that. It stops asking for a while (longer each time), answers
+`need`, and puts the video on a short waiting list. Two kinds of client can then supply what
+the server could not fetch, the video's details and its caption text:
+
+- the app that asked, reading the video signed out on the phone it runs on;
+- a fetcher: a small container on a home connection that works through the waiting list,
+  one video a minute. It lives in [fetcher/](fetcher/).
+
+Either way the server still does the rest itself: the DeArrow check, the public-only rules,
+the model and the validation. A supplier is trusted to report a video truthfully, so that
+role is given per token.
+
+### Titles ahead of time
+
+A server can also prepare titles before anyone asks. People add channels on the `/connect`
+page, by pasting links or a subscriptions export, or by connecting their YouTube account
+(read-only), which the server then re-reads once a day. The server subscribes to those
+channels' upload notifications and queues each new public video, behind anything a person
+is waiting for and under its own daily cap.
+
+Watch Later and watch history cannot be read through YouTube's API, so they are not part of
+this.
+
 ## Privacy
 
 - Lookups are k-anonymous: the server sees 4 hex characters of a hash, never a video id.
   Entries are keyed by hash, so a response does not list video ids either.
 - A video id reaches the server only when a title has to be generated. It is never stored
   or logged together with a token or an address.
-- Only public videos are titled. Unlisted and private videos are refused.
+- Only public videos are titled. Unlisted and private videos are refused. When a client
+  supplies a video, that check rests on what the client reported, which is why supplying
+  needs a trusted token.
+- The channel list behind "titles ahead of time" is one shared list. It does not record who
+  added a channel, and nothing connects it to a token or an account.
+- Connecting a YouTube account stores one thing: an encrypted token that lets the server
+  re-read that account's subscriptions. No name, address or account id is kept. Disconnecting
+  on `/connect` revokes the token at Google and deletes it; `/privacy` on a running server
+  says the same in full.
+- A fetcher is handed the ids of videos other people are waiting for. Run it yourself, or
+  give that role only to someone you would trust with that list.
 - What this does not hide: someone who already knows a video id can tell whether the server
   holds a title for it. That means the video appeared in some user's feed at some point; it
   does not say whose, or that it was watched.
@@ -47,7 +83,10 @@ A server runs in one of two modes:
 - Invite mode (default): every request needs a bearer token created on the server's
   `/admin` page.
 - Public mode (`PUBLIC_MODE=true`): lookups and requests need no token, under per-address
-  and daily limits.
+  and daily limits. Supplying still needs a token.
+
+A token has a role: `reader` (look up and ask), `supplier` (also supply videos the server
+could not read) or `fetcher` (also work through the waiting list).
 
 ## Running your own
 
@@ -65,6 +104,13 @@ create, no other services.
    - `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`: optional, to protect `/admin` with Cloudflare
      Access instead of (or as well as) the admin token.
 4. Open `/admin`, create a token, and put the server address and the token into the client.
+5. Optional: run the fetcher on a home connection with a `fetcher` token
+   ([fetcher/README.md](fetcher/README.md)).
+6. Optional, for "Connect YouTube" on `/connect`: create a Google OAuth client (web
+   application, scope `youtube.readonly`, redirect URI
+   `https://<your host>/connect/google/callback`) and set `GOOGLE_CLIENT_ID`,
+   `GOOGLE_CLIENT_SECRET` and `GOOGLE_TOKEN_KEY` (32 random bytes, base64). Without them the
+   page offers pasting only. Set `PRECOMPUTE` to `false` to turn the whole feature off.
 
 Models and limits are plain variables in `wrangler.jsonc`. Without an Anthropic key the
 server runs on Workers AI alone, so a fresh deployment needs no model key at all.
@@ -73,9 +119,10 @@ server runs on Workers AI alone, so a fresh deployment needs no model key at all
 
 The server makes one request to DeArrow and two to YouTube per generated title, and none
 for a lookup. It paces itself (`YT_FETCH_PER_MIN`), stops for a while when YouTube pushes
-back, and remembers negative answers. Please keep those limits if you run an instance, and
-read the [DeArrow API terms](https://wiki.sponsor.ajay.app/w/API_Docs/DeArrow) before you
-open one to many people.
+back, and remembers negative answers. No part of it works around a bot check: not the
+server, not the fetcher, not a supplying client. Please keep those limits if you run an
+instance, and read the [DeArrow API terms](https://wiki.sponsor.ajay.app/w/API_Docs/DeArrow)
+before you open one to many people.
 
 ## Development
 

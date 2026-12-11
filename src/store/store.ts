@@ -1,18 +1,31 @@
 import { DurableObject } from "cloudflare:workers";
 
 import type { Env } from "../env.ts";
-import type { BucketEntry, GenerateResponse, NoneReason } from "../types.ts";
+import type {
+  BucketEntry,
+  GenerateResponse,
+  NoneReason,
+  TitleSource,
+  TokenRole,
+} from "../types.ts";
 import { base64Url, sha256Hex, toHex, videoKey } from "../util/hash.ts";
-import { breakerDuration, errorBackoff, noneBackoff } from "./backoff.ts";
+import { breakerDuration, errorBackoff, leaseBackoff, noneBackoff } from "./backoff.ts";
+import { migrate } from "./schema.ts";
 import type {
   BeginArgs,
   BeginResult,
   FinishArgs,
   FinishResult,
+  GenLimits,
+  LeaseArgs,
+  LeaseResult,
   LookupArgs,
   LookupResult,
   Stats,
+  SupplyBeginArgs,
+  SupplyBeginOutcome,
   TokenInfo,
+  WantedOrigin,
 } from "./types.ts";
 
 const MINUTE = 60;
@@ -22,6 +35,20 @@ const PENDING_TTL = 60;
 const INFLIGHT_RETRY = 10;
 const DETAIL_MAX = 200;
 const LABEL_MAX = 80;
+/** How long a fetcher or the server's own tick keeps a wanted video to itself. */
+const FETCHER_LEASE = 600;
+const SERVER_LEASE = 120;
+/** A wanted video that was leased this many times without an answer is given up on. */
+const MAX_WANTED_ATTEMPTS = 6;
+/** A caller that can supply is given this long to do so before a fetcher is sent for the video. */
+const SUPPLY_HEAD_START = 120;
+/** How long a supplier's word that a video is gone stands before someone else confirms it. */
+const UNCONFIRMED_TTL = 3600;
+const UNCONFIRMED = "unconfirmed";
+const GAVE_UP_RETRY = 7 * DAY;
+const MAX_LEASE = 20;
+const NEED_RETRY_MIN = 30;
+const NEED_RETRY_MAX = 300;
 
 type TitleRow = {
   video_id: string;
@@ -38,11 +65,17 @@ type TitleRow = {
   prompt_version: number | null;
   attempts: number;
   retry_after: number | null;
+  source: string;
   created_at: number;
   updated_at: number;
 };
 
-type Auth = { ok: true; tokenId: string | null } | { ok: false };
+type Auth = { ok: true; tokenId: string | null; role: TokenRole | null } | { ok: false };
+
+/** How long a client is told to wait before looking a queued video up again. */
+function needRetry(seconds: number): number {
+  return Math.min(Math.max(seconds, NEED_RETRY_MIN), NEED_RETRY_MAX);
+}
 
 /**
  * All state lives in this one object. Being single-threaded it is also the lock that stops
@@ -54,18 +87,7 @@ export class Store extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const sql = ctx.storage.sql;
-    sql.exec(`CREATE TABLE IF NOT EXISTS titles (
-      video_id TEXT PRIMARY KEY, key TEXT NOT NULL, prefix TEXT NOT NULL, status TEXT NOT NULL,
-      title TEXT, reason TEXT, detail TEXT, language TEXT, provider TEXT, model TEXT, track TEXT,
-      prompt_version INTEGER, attempts INTEGER NOT NULL DEFAULT 0, retry_after INTEGER,
-      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
-    sql.exec("CREATE INDEX IF NOT EXISTS titles_prefix ON titles (prefix)");
-    sql.exec(`CREATE TABLE IF NOT EXISTS tokens (
-      id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, label TEXT NOT NULL,
-      created_at INTEGER NOT NULL, revoked_at INTEGER)`);
-    sql.exec(`CREATE TABLE IF NOT EXISTS counters (
-      key TEXT NOT NULL, win INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (key, win))`);
-    sql.exec("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+    ctx.storage.transactionSync(() => migrate(sql));
   }
 
   // ------------------------------------------------------------------ reads
@@ -151,40 +173,121 @@ export class Store extends DurableObject<Env> {
       }
     }
 
-    const until = kvNumber(sql, "breaker_until");
-    if (now < until) return { kind: "paused", retryAfterSec: until - now };
-    if (counter(sql, "g:yt:min", minute) >= limits.ytFetchPerMin) {
-      return { kind: "paused", retryAfterSec: minute + MINUTE - now };
-    }
+    // Nothing runs once the day's budget is gone, and a supplier's data costs from it too.
     if (counter(sql, "g:gen:day", day) >= limits.dailyGenBudget) {
       return { kind: "paused", retryAfterSec: day + DAY - now };
+    }
+    // The server cannot read YouTube right now (blocked, or pacing itself): queue the video
+    // so a fetcher or a later tick reads it, and tell the caller it may supply it instead.
+    // Queueing costs the caller's own limits, so it cannot be used to fill the queue.
+    const until = kvNumber(sql, "breaker_until");
+    const blocked = now < until;
+    if (blocked || counter(sql, "g:yt:min", minute) >= limits.ytFetchPerMin) {
+      for (const c of callerLimits) bump(sql, c.key, c.win);
+      // A caller that can supply gets a head start so a fetcher does not read the same video.
+      const head = canSupply(auth) ? SUPPLY_HEAD_START : 0;
+      enqueue(sql, [args.videoId], "ondemand", now + head, now, limits.wantedMax);
+      const wait = blocked ? until - now : minute + MINUTE - now;
+      return { kind: "need", retryAfterSec: needRetry(wait) };
     }
 
     for (const c of callerLimits) bump(sql, c.key, c.win);
     bump(sql, "g:yt:min", minute);
     bump(sql, "g:gen:day", day);
     pruneCounters(sql, now);
+    claim(sql, args.videoId, key, now);
+    return { kind: "go", canSupply: canSupply(auth) };
+  }
 
-    sql.exec(
-      `INSERT INTO titles (video_id, key, prefix, status, attempts, created_at, updated_at)
-       VALUES (?, ?, ?, 'pending', 1, ?, ?)
-       ON CONFLICT (video_id) DO UPDATE SET status = 'pending', title = NULL, reason = NULL,
-         detail = NULL, retry_after = NULL, attempts = attempts + 1, updated_at = excluded.updated_at`,
-      args.videoId,
-      key,
-      key.slice(0, 4),
-      now,
-      now,
-    );
-    return { kind: "go" };
+  /**
+   * Like `begin`, for a supplier that sends the data itself: no YouTube pacing or breaker.
+   * The data is only used for a video the server is waiting for; for any other the caller
+   * gets `plain` and runs a normal generate request instead.
+   */
+  async beginSupply(args: SupplyBeginArgs): Promise<SupplyBeginOutcome> {
+    const key = await videoKey(args.videoId);
+    const sql = this.ctx.storage.sql;
+    const { now, limits } = args;
+
+    const auth = authenticate(sql, args.tokenHash, args.publicMode);
+    if (!auth.ok) return { kind: "unauthorized" };
+    if (auth.tokenId === null || (auth.role !== "supplier" && auth.role !== "fetcher")) {
+      return { kind: "forbidden" };
+    }
+    if (sql.exec("SELECT 1 FROM wanted WHERE video_id = ?", args.videoId).toArray().length === 0) {
+      return { kind: "plain" };
+    }
+
+    const row = getRow(sql, args.videoId);
+    if (row !== null) {
+      const cached = cachedResponse(row, now);
+      // A supplier's "gone" is a hint; a fetcher's data replaces it.
+      if (cached !== null && !(isUnconfirmed(row) && auth.role === "fetcher")) {
+        return { kind: "cached", response: cached };
+      }
+      if (row.status === "pending" && now - row.updated_at < PENDING_TTL) {
+        return { kind: "inflight", retryAfterSec: INFLIGHT_RETRY };
+      }
+    }
+
+    const minute = windowStart(now, MINUTE);
+    const day = windowStart(now, DAY);
+    const perToken = [
+      { key: `t:${auth.tokenId}:sup:min`, win: minute, limit: limits.supplyPerMin, span: MINUTE },
+      { key: `t:${auth.tokenId}:sup:day`, win: day, limit: limits.supplyPerDay, span: DAY },
+    ];
+    for (const c of perToken) {
+      if (counter(sql, c.key, c.win) >= c.limit) {
+        return { kind: "rate_limited", retryAfterSec: c.win + c.span - now };
+      }
+    }
+    if (counter(sql, "g:gen:day", day) >= limits.dailyGenBudget) {
+      return { kind: "paused", retryAfterSec: day + DAY - now };
+    }
+
+    for (const c of perToken) bump(sql, c.key, c.win);
+    bump(sql, "g:gen:day", day);
+    pruneCounters(sql, now);
+    claim(sql, args.videoId, key, now);
+    return { kind: "go", role: auth.role };
   }
 
   async finish(args: FinishArgs): Promise<FinishResult> {
     const { videoId, outcome, now } = args;
+    const source = args.source ?? "server";
     const key = await videoKey(videoId);
     const sql = this.ctx.storage.sql;
     const attempts = getRow(sql, videoId)?.attempts ?? 1;
 
+    if (outcome.kind === "blocked") {
+      // A block says nothing about this video, so the row goes and the breaker pauses
+      // everyone. The video waits in the queue (its lease and attempt are given back)
+      // for a supplier or for the breaker to close.
+      sql.exec("DELETE FROM titles WHERE video_id = ? AND status = 'pending'", videoId);
+      const consecutive = kvNumber(sql, "breaker_consecutive") + 1;
+      const duration = breakerDuration(consecutive);
+      setKv(sql, "breaker_consecutive", String(consecutive));
+      setKv(sql, "breaker_until", String(now + duration));
+      releaseWanted(sql, videoId, now);
+      const head = args.canSupply === true ? SUPPLY_HEAD_START : 0;
+      enqueue(sql, [videoId], "ondemand", now + head, now, args.wantedMax ?? DEFAULT_WANTED_MAX);
+      return { status: "need", retryAfter: now + needRetry(duration) };
+    }
+
+    // A supplier's "gone" keeps the video queued so a fetcher or the server confirms it.
+    const unconfirmed =
+      args.unconfirmed === true && outcome.kind === "none" && outcome.reason === "ineligible";
+    if (unconfirmed) {
+      sql.exec(
+        "UPDATE wanted SET not_before = ?, leased_until = 0 WHERE video_id = ?",
+        now,
+        videoId,
+      );
+    } else {
+      sql.exec("DELETE FROM wanted WHERE video_id = ?", videoId);
+    }
+    // Only a read of YouTube that was answered tells us the block has lifted.
+    if (args.playerOk === true) setKv(sql, "breaker_consecutive", "0");
     switch (outcome.kind) {
       case "ok": {
         save(sql, videoId, key, now, attempts, {
@@ -195,11 +298,24 @@ export class Store extends DurableObject<Env> {
           model: outcome.model,
           track: outcome.track,
           prompt_version: args.promptVersion,
+          source,
         });
-        setKv(sql, "breaker_consecutive", "0");
-        return { kind: "response", response: { status: "ok", title: outcome.title } };
+        return { status: "ok", title: outcome.title };
       }
       case "none": {
+        if (unconfirmed) {
+          return storeNone(
+            sql,
+            videoId,
+            key,
+            now,
+            attempts,
+            "ineligible",
+            UNCONFIRMED,
+            now + UNCONFIRMED_TTL,
+            source,
+          );
+        }
         const retryAfter =
           now + Math.max(outcome.retryAfterSec, noneBackoff(outcome.reason, attempts));
         return storeNone(
@@ -211,35 +327,145 @@ export class Store extends DurableObject<Env> {
           outcome.reason,
           outcome.detail,
           retryAfter,
+          source,
         );
       }
       case "error": {
         const retryAfter = now + errorBackoff(attempts);
-        return storeNone(sql, videoId, key, now, attempts, "failed", outcome.message, retryAfter);
+        return storeNone(
+          sql,
+          videoId,
+          key,
+          now,
+          attempts,
+          "failed",
+          outcome.message,
+          retryAfter,
+          source,
+        );
       }
-      case "blocked": {
-        // A block says nothing about this video, so the row goes; the breaker pauses everyone.
-        sql.exec("DELETE FROM titles WHERE video_id = ? AND status = 'pending'", videoId);
-        const consecutive = kvNumber(sql, "breaker_consecutive") + 1;
-        const duration = breakerDuration(consecutive);
-        setKv(sql, "breaker_consecutive", String(consecutive));
-        setKv(sql, "breaker_until", String(now + duration));
-        return { kind: "paused", retryAfterSec: duration };
+    }
+  }
+
+  // ----------------------------------------------------------------- wanted
+
+  /** Queues videos for a transcript the server could not read itself. Returns how many were added. */
+  async enqueueWanted(
+    videoIds: string[],
+    origin: WantedOrigin,
+    notBefore: number,
+    now: number,
+    max = DEFAULT_WANTED_MAX,
+  ): Promise<number> {
+    return enqueue(this.ctx.storage.sql, videoIds, origin, notBefore, now, max);
+  }
+
+  /** Reserves due videos for a fetcher (10 minutes). Only the `fetcher` role may call it. */
+  async leaseWanted(args: LeaseArgs): Promise<LeaseResult> {
+    const sql = this.ctx.storage.sql;
+    if (args.tokenHash === null) return { auth: "unauthorized", videos: [] };
+    const auth = authenticate(sql, args.tokenHash, false);
+    if (!auth.ok) return { auth: "unauthorized", videos: [] };
+    if (auth.role !== "fetcher") return { auth: "forbidden", videos: [] };
+    await this.retireExhausted(args.now);
+    const limit = Math.min(Math.max(Math.floor(args.limit), 1), MAX_LEASE);
+    return { auth: "ok", videos: leaseDue(sql, args.now, limit, FETCHER_LEASE) };
+  }
+
+  /**
+   * Videos for the server's own tick to read, when YouTube lets it: breaker closed and both
+   * budgets with room. Each one is charged and marked pending, as if a caller had asked.
+   */
+  async serverBatch(
+    now: number,
+    limit: number,
+    limits: Pick<GenLimits, "ytFetchPerMin" | "dailyGenBudget">,
+  ): Promise<string[]> {
+    const sql = this.ctx.storage.sql;
+    await this.retireExhausted(now);
+    if (now < kvNumber(sql, "breaker_until")) return [];
+    // Half-open: the pause is over but no read has succeeded since, so probe with one video.
+    const halfOpen = kvNumber(sql, "breaker_consecutive") > 0;
+    const minute = windowStart(now, MINUTE);
+    const day = windowStart(now, DAY);
+    const room = Math.min(
+      halfOpen ? 1 : Math.floor(limit),
+      limits.ytFetchPerMin - counter(sql, "g:yt:min", minute),
+      limits.dailyGenBudget - counter(sql, "g:gen:day", day),
+    );
+    if (room <= 0) return [];
+
+    const leased = leaseDue(sql, now, room, SERVER_LEASE);
+    const taken: string[] = [];
+    for (const videoId of leased) {
+      const key = await videoKey(videoId);
+      const row = getRow(sql, videoId);
+      if (row !== null && cachedResponse(row, now) !== null && !isUnconfirmed(row)) {
+        sql.exec("DELETE FROM wanted WHERE video_id = ?", videoId);
+        continue;
       }
+      bump(sql, "g:yt:min", minute);
+      bump(sql, "g:gen:day", day);
+      claim(sql, videoId, key, now);
+      taken.push(videoId);
+    }
+    pruneCounters(sql, now);
+    return taken;
+  }
+
+  /** Hands videos back unread (their pending rows go, their leases and attempts are returned). */
+  async release(videoIds: string[], now: number): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    for (const videoId of videoIds) {
+      sql.exec("DELETE FROM titles WHERE video_id = ? AND status = 'pending'", videoId);
+      releaseWanted(sql, videoId, now);
+    }
+  }
+
+  /** Wanted videos leased too many times without an answer become a long-lived "failed". */
+  private async retireExhausted(now: number): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const gone = sql
+      .exec<{ video_id: string }>(
+        "DELETE FROM wanted WHERE attempts >= ? AND leased_until <= ? RETURNING video_id",
+        MAX_WANTED_ATTEMPTS,
+        now,
+      )
+      .toArray();
+    for (const { video_id } of gone) {
+      const key = await videoKey(video_id);
+      const row = getRow(sql, video_id);
+      if (row?.status === "ok") continue;
+      storeNone(
+        sql,
+        video_id,
+        key,
+        now,
+        row?.attempts ?? 0,
+        "failed",
+        "gave_up",
+        now + GAVE_UP_RETRY,
+        "server",
+      );
     }
   }
 
   // ----------------------------------------------------------------- tokens
 
-  async createToken(label: string, now: number): Promise<{ id: string; token: string }> {
+  async createToken(
+    label: string,
+    now: number,
+    role: TokenRole = "supplier",
+  ): Promise<{ id: string; token: string }> {
     const sql = this.ctx.storage.sql;
     const id = `tk_${toHex(crypto.getRandomValues(new Uint8Array(6)))}`;
     const token = `rt_${base64Url(crypto.getRandomValues(new Uint8Array(32)))}`;
     sql.exec(
-      "INSERT INTO tokens (id, hash, label, created_at) VALUES (?, ?, ?, ?)",
+      "INSERT INTO tokens (id, hash, label, role, created_at) VALUES (?, ?, ?, ?, ?)",
       id,
       await sha256Hex(token),
       label.slice(0, LABEL_MAX),
+      role,
       now,
     );
     return { id, token };
@@ -247,11 +473,21 @@ export class Store extends DurableObject<Env> {
 
   async listTokens(): Promise<TokenInfo[]> {
     return this.ctx.storage.sql
-      .exec<{ id: string; label: string; created_at: number; revoked_at: number | null }>(
-        "SELECT id, label, created_at, revoked_at FROM tokens ORDER BY created_at, id",
-      )
+      .exec<{
+        id: string;
+        label: string;
+        role: string;
+        created_at: number;
+        revoked_at: number | null;
+      }>("SELECT id, label, role, created_at, revoked_at FROM tokens ORDER BY created_at, id")
       .toArray()
-      .map((r) => ({ id: r.id, label: r.label, createdAt: r.created_at, revokedAt: r.revoked_at }));
+      .map((r) => ({
+        id: r.id,
+        label: r.label,
+        role: r.role as TokenRole,
+        createdAt: r.created_at,
+        revokedAt: r.revoked_at,
+      }));
   }
 
   /** True when the token exists (it is revoked afterwards; an earlier revocation time is kept). */
@@ -268,23 +504,39 @@ export class Store extends DurableObject<Env> {
   async stats(now: number): Promise<Stats> {
     const sql = this.ctx.storage.sql;
     const stats: Stats = {
-      titles: { ok: 0, none: {}, pending: 0 },
+      titles: { ok: 0, none: {}, pending: 0, source: { server: 0, supplied: 0 } },
+      wanted: { ondemand: 0, push: 0, feed: 0, leased: 0 },
       tokens: { active: 0, revoked: 0 },
       breaker: { open: false, until: 0, consecutive: 0 },
       today: { generations: 0, reads: 0 },
     };
     const groups = sql
-      .exec<{ status: string; reason: string | null; n: number }>(
-        "SELECT status, reason, COUNT(*) AS n FROM titles GROUP BY status, reason",
+      .exec<{ status: string; reason: string | null; source: string; n: number }>(
+        "SELECT status, reason, source, COUNT(*) AS n FROM titles GROUP BY status, reason, source",
       )
       .toArray();
     for (const g of groups) {
-      if (g.status === "ok") stats.titles.ok += g.n;
-      else if (g.status === "pending") stats.titles.pending += g.n;
+      if (g.status === "ok") {
+        stats.titles.ok += g.n;
+        stats.titles.source[g.source as TitleSource] += g.n;
+      } else if (g.status === "pending") stats.titles.pending += g.n;
       else if (g.reason !== null) {
         const reason = g.reason as NoneReason;
         stats.titles.none[reason] = (stats.titles.none[reason] ?? 0) + g.n;
       }
+    }
+    const queued = sql
+      .exec<{ origin: string; n: number; leased: number }>(
+        `SELECT origin, COUNT(*) AS n, COALESCE(SUM(leased_until > ?), 0) AS leased
+         FROM wanted GROUP BY origin`,
+        now,
+      )
+      .toArray();
+    for (const q of queued) {
+      if (q.origin === "ondemand" || q.origin === "push" || q.origin === "feed") {
+        stats.wanted[q.origin] = q.n;
+      }
+      stats.wanted.leased += q.leased;
     }
     const tokens = sql
       .exec<{ active: number; revoked: number }>(
@@ -309,8 +561,11 @@ export class Store extends DurableObject<Env> {
 
   async purge(videoId: string): Promise<boolean> {
     const sql = this.ctx.storage.sql;
-    const existed = getRow(sql, videoId) !== null;
+    const existed =
+      getRow(sql, videoId) !== null ||
+      sql.exec("SELECT 1 FROM wanted WHERE video_id = ?", videoId).toArray().length > 0;
     sql.exec("DELETE FROM titles WHERE video_id = ?", videoId);
+    sql.exec("DELETE FROM wanted WHERE video_id = ?", videoId);
     return existed;
   }
 }
@@ -322,11 +577,27 @@ function windowStart(now: number, span: number): number {
 }
 
 function authenticate(sql: SqlStorage, tokenHash: string | null, publicMode: boolean): Auth {
-  if (tokenHash === null) return publicMode ? { ok: true, tokenId: null } : { ok: false };
+  if (tokenHash === null) {
+    return publicMode ? { ok: true, tokenId: null, role: null } : { ok: false };
+  }
   const row = sql
-    .exec<{ id: string }>("SELECT id FROM tokens WHERE hash = ? AND revoked_at IS NULL", tokenHash)
+    .exec<{ id: string; role: string }>(
+      "SELECT id, role FROM tokens WHERE hash = ? AND revoked_at IS NULL",
+      tokenHash,
+    )
     .toArray()[0];
-  return row === undefined ? { ok: false } : { ok: true, tokenId: row.id };
+  return row === undefined
+    ? { ok: false }
+    : { ok: true, tokenId: row.id, role: row.role as TokenRole };
+}
+
+/** Whether a caller's token may send transcripts (so it is given a head start on queued videos). */
+function canSupply(auth: Auth): boolean {
+  return auth.ok && auth.tokenId !== null && (auth.role === "supplier" || auth.role === "fetcher");
+}
+
+function isUnconfirmed(row: TitleRow): boolean {
+  return row.status === "none" && row.detail === UNCONFIRMED;
 }
 
 function getRow(sql: SqlStorage, videoId: string): TitleRow | null {
@@ -394,6 +665,7 @@ type Settled = Partial<
     | "track"
     | "prompt_version"
     | "retry_after"
+    | "source"
   >
 >;
 
@@ -407,13 +679,13 @@ function save(
 ): void {
   sql.exec(
     `INSERT INTO titles (video_id, key, prefix, status, title, reason, detail, language, provider,
-       model, track, prompt_version, attempts, retry_after, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       model, track, prompt_version, attempts, retry_after, source, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (video_id) DO UPDATE SET status = excluded.status, title = excluded.title,
        reason = excluded.reason, detail = excluded.detail, language = excluded.language,
        provider = excluded.provider, model = excluded.model, track = excluded.track,
        prompt_version = excluded.prompt_version, retry_after = excluded.retry_after,
-       updated_at = excluded.updated_at`,
+       source = excluded.source, updated_at = excluded.updated_at`,
     videoId,
     key,
     key.slice(0, 4),
@@ -428,6 +700,7 @@ function save(
     fields.prompt_version ?? null,
     attempts,
     fields.retry_after ?? null,
+    fields.source ?? "server",
     now,
     now,
   );
@@ -442,12 +715,115 @@ function storeNone(
   reason: NoneReason,
   detail: string,
   retryAfter: number,
+  source: TitleSource,
 ): FinishResult {
   save(sql, videoId, key, now, attempts, {
     status: "none",
     reason,
     detail: detail.slice(0, DETAIL_MAX),
     retry_after: retryAfter,
+    source,
   });
-  return { kind: "response", response: { status: "none", reason, retryAfter } };
+  return { status: "none", reason, retryAfter };
+}
+
+// ----------------------------------------------------------- queue helpers
+
+const DEFAULT_WANTED_MAX = 5000;
+
+/** Marks a video as being generated now by whoever called. */
+function claim(sql: SqlStorage, videoId: string, key: string, now: number): void {
+  sql.exec(
+    `INSERT INTO titles (video_id, key, prefix, status, attempts, created_at, updated_at)
+     VALUES (?, ?, ?, 'pending', 1, ?, ?)
+     ON CONFLICT (video_id) DO UPDATE SET status = 'pending', title = NULL, reason = NULL,
+       detail = NULL, retry_after = NULL, attempts = attempts + 1, updated_at = excluded.updated_at`,
+    videoId,
+    key,
+    key.slice(0, 4),
+    now,
+    now,
+  );
+}
+
+/**
+ * Adds videos to the queue unless they are queued, being generated, or already have an
+ * answer. When the queue is full an on-demand video makes room by evicting the oldest push
+ * or feed one; push and feed videos are dropped instead.
+ */
+function enqueue(
+  sql: SqlStorage,
+  videoIds: string[],
+  origin: WantedOrigin,
+  notBefore: number,
+  now: number,
+  max: number,
+): number {
+  let added = 0;
+  for (const videoId of videoIds) {
+    if (sql.exec("SELECT 1 FROM wanted WHERE video_id = ?", videoId).toArray().length > 0) continue;
+    const row = getRow(sql, videoId);
+    if (row !== null) {
+      if (cachedResponse(row, now) !== null) continue;
+      if (row.status === "pending" && now - row.updated_at < PENDING_TTL) continue;
+    }
+    const size = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM wanted").one().n;
+    if (size >= max) {
+      if (origin !== "ondemand") continue;
+      const victim = sql
+        .exec<{ video_id: string }>(
+          "SELECT video_id FROM wanted WHERE origin != 'ondemand' ORDER BY created_at, video_id LIMIT 1",
+        )
+        .toArray()[0];
+      if (victim === undefined) continue;
+      sql.exec("DELETE FROM wanted WHERE video_id = ?", victim.video_id);
+    }
+    sql.exec(
+      `INSERT INTO wanted (video_id, origin, not_before, leased_until, attempts, created_at)
+       VALUES (?, ?, ?, 0, 0, ?)`,
+      videoId,
+      origin,
+      notBefore,
+      now,
+    );
+    added++;
+  }
+  return added;
+}
+
+/**
+ * Leases up to `limit` due videos, on-demand ones first and oldest first. A lease that ends
+ * without an answer leaves the video due again only after 10 min x 2^(attempts - 1), so a
+ * client that keeps no memory of what it refused cannot be asked for the same video in a loop.
+ */
+function leaseDue(sql: SqlStorage, now: number, limit: number, leaseSec: number): string[] {
+  const due = sql
+    .exec<{ video_id: string; attempts: number }>(
+      `SELECT video_id, attempts FROM wanted WHERE not_before <= ? AND leased_until <= ?
+       ORDER BY (origin = 'ondemand') DESC, created_at, video_id LIMIT ?`,
+      now,
+      now,
+      limit,
+    )
+    .toArray();
+  for (const { video_id, attempts } of due) {
+    sql.exec(
+      "UPDATE wanted SET leased_until = ?, attempts = ?, not_before = ? WHERE video_id = ?",
+      now + leaseSec,
+      attempts + 1,
+      now + Math.max(leaseSec, leaseBackoff(attempts + 1)),
+      video_id,
+    );
+  }
+  return due.map((r) => r.video_id);
+}
+
+/** Gives a leased video back: due at once, and the lease does not count as an attempt. */
+function releaseWanted(sql: SqlStorage, videoId: string, now: number): void {
+  sql.exec(
+    `UPDATE wanted SET leased_until = 0, not_before = ?, attempts = MAX(attempts - 1, 0)
+     WHERE video_id = ?`,
+    now,
+    videoId,
+  );
 }

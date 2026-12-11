@@ -18,6 +18,9 @@ export interface Env {
   PUBLIC_GEN_PER_ADDRESS_PER_DAY: string;
   DAILY_GEN_BUDGET: string;
   YT_FETCH_PER_MIN: string;
+  WANTED_MAX: string;
+  SUPPLY_PER_TOKEN_PER_MIN: string;
+  SUPPLY_PER_TOKEN_PER_DAY: string;
 
   ADMIN_TOKEN?: string;
   ANTHROPIC_API_KEY?: string;

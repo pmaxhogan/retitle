@@ -37,20 +37,93 @@ does not learn which video the client is showing.
 
 ## 2. Generate: `POST /v1/titles`
 
-Body: `{ "videoId": "<11 characters>" }`. This is the only request that carries a
-video id. The server replies when the title is ready, usually within a few seconds.
+Body: `{ "videoId": "<11 characters>" }`. Generate and supply (step 3) are the only
+requests that carry a video id. The server replies when the title is ready, usually within a few seconds.
 
-| Status | Body                                                     | Meaning                                                                                    |
-| ------ | -------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| 200    | `{ "status": "ok", "title": "..." }`                     | Show it.                                                                                   |
-| 200    | `{ "status": "none", "reason": "...", "retryAfter": t }` | No title; do not ask again before `t`.                                                     |
-| 202    | `{ "status": "pending", "retryAfter": t }`               | Still working, or the server is pacing itself. Look the video up again (step 1) after `t`. |
-| 400    | `{ "error": "bad_video_id" }`                            | Not a video id.                                                                            |
-| 401    | `{ "error": "unauthorized" }`                            | Missing, wrong or revoked token.                                                           |
-| 429    | `{ "error": "rate_limited" }` + `Retry-After`            | Slow down.                                                                                 |
-| 503    | `{ "error": "paused" }` + `Retry-After`                  | Generation is paused upstream. Lookups still work.                                         |
+| Status | Body                                                     | Meaning                                                                                                                        |
+| ------ | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| 200    | `{ "status": "ok", "title": "..." }`                     | Show it.                                                                                                                       |
+| 200    | `{ "status": "none", "reason": "...", "retryAfter": t }` | No title; do not ask again before `t`.                                                                                         |
+| 202    | `{ "status": "pending", "retryAfter": t }`               | Still working, or the server is pacing itself. Look the video up again (step 1) after `t`.                                     |
+| 200    | `{ "status": "need", "retryAfter": t }`                  | The server cannot read this video from YouTube right now. Supply it (step 3) if you can; otherwise look it up again after `t`. |
+| 403    | `{ "error": "supply_not_allowed" }`                      | This token (or a public-mode caller) may not supply transcripts.                                                               |
+| 413    | `{ "error": "too_large" }`                               | The body is over 2 MB.                                                                                                         |
+| 400    | `{ "error": "bad_video_id" }` or `"bad_supply"`          | Not a video id, or a malformed `supply` object.                                                                                |
+| 401    | `{ "error": "unauthorized" }`                            | Missing, wrong or revoked token.                                                                                               |
+| 429    | `{ "error": "rate_limited" }` + `Retry-After`            | Slow down.                                                                                                                     |
+| 503    | `{ "error": "paused" }` + `Retry-After`                  | Generation is paused upstream. Lookups still work.                                                                             |
 
 `reason` is one of `community`, `ineligible`, `no_transcript`, `declined`, `failed`.
+
+## 3. Supply: `POST /v1/titles` with a `supply` object
+
+YouTube often refuses requests that come from a data centre. When that happens the server
+answers `need`, and a client that can read the video itself (the YouTube app on a phone, or
+a fetcher on a home connection) may send what the server would have fetched. The server
+still does everything else: the DeArrow check, the eligibility rules, the model, validation.
+
+```json
+{
+  "videoId": "aircAruvnKk",
+  "supply": {
+    "video": {
+      "title": "But what is a neural network?",
+      "author": "3Blue1Brown",
+      "channelId": "UCYO_jab_esuFRV4b17AJtAw",
+      "lengthSeconds": 1118,
+      "viewCount": 20000000,
+      "keywords": ["neural network"],
+      "shortDescription": "first 500 characters at most",
+      "isLive": false,
+      "isLiveContent": false,
+      "isUpcoming": false,
+      "isPrivate": false,
+      "isCrawlable": true,
+      "musicVideoType": null
+    },
+    "track": { "languageCode": "en", "kind": "asr" },
+    "segments": [
+      [0, "this is a 3"],
+      [1520, "it's sloppily written"]
+    ]
+  }
+}
+```
+
+- `video` holds fields of the player response's `videoDetails`, copied as they are.
+  `isLive` and `isUpcoming` are `false` when the response does not carry them.
+  `isCrawlable` is required and must be copied faithfully: when the response has no such
+  field, do not supply the video at all. `viewCount` may be `null`. `musicVideoType` is
+  the string the response carries for music uploads, else `null` or left out.
+- `track` describes the caption track the segments came from: `kind` is `asr` for
+  automatic captions, `manual` otherwise. Prefer the video's own language over a
+  translation, and a manual track over an automatic one.
+- `segments` are `[startMilliseconds, text]` pairs in order. Send at most 12,000; when a
+  transcript is longer, keep every k-th segment so the whole video stays covered. The
+  server reads about 32,000 characters of it (the start, the end and samples between).
+- A video with no caption track: `"track": null, "segments": []`.
+- A video the player says is gone or private (status `ERROR`, or a reason that says the
+  video is private): send `"supply": { "unavailable": true }` and nothing else.
+- Any other refusal says nothing reliable about the video: a bot check ("Sign in to
+  confirm you're not a bot"), an outdated client, a rate limit, a regional or age
+  restriction. Do not supply; leave the video alone for a few hours.
+- Read YouTube signed out. Send no account headers, cookies or tokens with the player
+  request or the caption download.
+
+The answer is the same as in step 2. Supplying needs a token with the `supplier` or
+`fetcher` role; a public-mode caller without a token cannot supply.
+
+The server uses a supply only for a video it is waiting for (it answered `need` for it, or
+listed it in `/v1/wanted`). For any other video the `supply` object is ignored and the
+request is handled as a plain generate request. An `unavailable` report from a `supplier`
+is kept for an hour only, and the server still asks a fetcher to confirm it.
+
+## 4. Fetchers: `GET /v1/wanted?limit=n`
+
+For tokens with the `fetcher` role. Returns videos the server wants a transcript for and
+could not read itself: `{ "videos": ["<id>", ...], "retryAfter": t }`, at most `n` (1 to
+20, default 5). Each returned video is reserved for this caller for 10 minutes; supply it
+(step 3) within that time. When `videos` is empty, ask again after `t`.
 
 ## Client rules
 
@@ -62,6 +135,22 @@ video id. The server replies when the title is ready, usually within a few secon
 - A failure must never change what the user sees: the original (or cleaned-up)
   title stays.
 - Never send a generated title to DeArrow as a submission or a vote.
+- Supply a video only after the server answered `need` for it, or returned it from
+  `/v1/wanted`. Read at most one video from YouTube every 3 seconds (a fetcher: one a
+  minute by default).
+- When YouTube answers with a bot check, stop reading from YouTube for 30 minutes, doubling
+  on each repeat up to 6 hours. Do not try to get around it.
+
+## Token roles
+
+| Role       | Look up, generate | Supply | `/v1/wanted` |
+| ---------- | ----------------- | ------ | ------------ |
+| `reader`   | yes               | no     | no           |
+| `supplier` | yes               | yes    | no           |
+| `fetcher`  | yes               | yes    | yes          |
+
+A supplier is trusted to report a video's details and transcript truthfully: give that
+role only to people you would let write to the shared cache.
 
 ## Health: `GET /healthz`
 

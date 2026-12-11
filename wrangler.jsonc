@@ -33,8 +33,14 @@
     "READS_PER_TOKEN_PER_MIN": "600",
     "PUBLIC_GEN_PER_ADDRESS_PER_DAY": "40",
     "DAILY_GEN_BUDGET": "20000",
-    "YT_FETCH_PER_MIN": "90",
+    "YT_FETCH_PER_MIN": "6",
+    // Videos the server could not read itself, waiting for a fetcher or the next tick.
+    "WANTED_MAX": "5000",
+    "SUPPLY_PER_TOKEN_PER_MIN": "20",
+    "SUPPLY_PER_TOKEN_PER_DAY": "1000",
   },
+  // Every minute: retry videos the server could not read, when YouTube lets it.
+  "triggers": { "crons": ["* * * * *"] },
   // Secrets, set with `wrangler secret put` or in the dashboard, never here:
   //   ADMIN_TOKEN          bearer token for /admin (scripts, first setup)
   //   ANTHROPIC_API_KEY    optional; turns the "anthropic" provider on

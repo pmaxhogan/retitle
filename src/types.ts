@@ -173,4 +173,42 @@ export interface BucketResponse {
 export type GenerateResponse =
   | { status: "ok"; title: string }
   | { status: "none"; reason: NoneReason; retryAfter: number }
-  | { status: "pending"; retryAfter: number };
+  | { status: "pending"; retryAfter: number }
+  /** The server cannot read the video from YouTube now; a supplier may send the data. */
+  | { status: "need"; retryAfter: number };
+
+// ---------------------------------------------------------------- Supply
+
+/** Roles a token can hold. Everyone may look up and generate; see docs/protocol.md. */
+export type TokenRole = "reader" | "supplier" | "fetcher";
+
+/** A video's details as a supplier read them from YouTube's player response. */
+export interface SuppliedVideo {
+  title: string;
+  author: string;
+  channelId: string;
+  lengthSeconds: number;
+  viewCount: number | null;
+  keywords: string[];
+  shortDescription: string;
+  isLive: boolean;
+  isLiveContent: boolean;
+  isUpcoming: boolean;
+  isPrivate: boolean;
+  /** Required: copied faithfully from the response, which a client skips the video without. */
+  isCrawlable: boolean;
+  musicVideoType: string | null;
+}
+
+/** What a supplier sends in place of the server's own YouTube requests. */
+export type SupplyData =
+  | { unavailable: true }
+  | {
+      unavailable?: false;
+      video: SuppliedVideo;
+      track: { languageCode: string; kind: "asr" | "manual" } | null;
+      segments: TranscriptSegment[];
+    };
+
+/** Where a stored title came from. */
+export type TitleSource = "server" | "supplied";

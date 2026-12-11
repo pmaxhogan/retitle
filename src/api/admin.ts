@@ -66,8 +66,12 @@ export async function admin(c: Ctx, path: string): Promise<Response> {
       const body = await readJsonObject(c.request, BODY_LIMIT);
       const label = typeof body?.["label"] === "string" ? body["label"].trim() : "";
       if (label === "" || label.length > LABEL_MAX) return errorJson(400, "bad_label");
-      const made = await store.createToken(label, now);
-      return json({ id: made.id, label, token: made.token }, 201);
+      const role = body?.["role"] === undefined ? "supplier" : body["role"];
+      if (role !== "reader" && role !== "supplier" && role !== "fetcher") {
+        return errorJson(400, "bad_role");
+      }
+      const made = await store.createToken(label, now, role);
+      return json({ id: made.id, label, role, token: made.token }, 201);
     }
     return errorJson(405, "method_not_allowed", { allow: "GET, POST" });
   }

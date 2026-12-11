@@ -6,6 +6,10 @@ import type {
   PipelineOutcome,
   PlayerResult,
   Provider,
+  SuppliedVideo,
+  SupplyData,
+  TitleSource,
+  TranscriptSegment,
   TranscriptText,
   VideoInfo,
   YouTubeApi,
@@ -24,6 +28,8 @@ export interface PipelineDeps {
   dearrowApi: string;
   minViews: number;
   skipCommunityCheck?: boolean;
+  /** Set by `prepare` when YouTube answered the player request (anything but a bot check or error). */
+  probe?: { playerOk: boolean };
 }
 
 export type Stopped = { reason: string; detail: string };
@@ -65,6 +71,10 @@ export async function prepare(videoId: string, deps: PipelineDeps): Promise<Prep
       : communityTitleState(videoId, deps.fetchFn, deps.dearrowApi),
     deps.youtube.fetchPlayer(videoId, deps.fetchFn),
   ]);
+
+  if (deps.probe !== undefined) {
+    deps.probe.playerOk = player.kind === "ok" || player.kind === "unavailable";
+  }
 
   // A title is never generated unless DeArrow positively said there is none.
   if (community === "yes") {
@@ -125,7 +135,18 @@ export async function prepare(videoId: string, deps: PipelineDeps): Promise<Prep
     return { kind: "stop", community, info, outcome: { kind: "error", message: fetched.message } };
   }
 
-  const transcript = deps.youtube.buildTranscriptText(fetched.segments, info.lengthSeconds);
+  return fromSegments(community, info, track, fetched.segments, deps);
+}
+
+/** Step 7, shared by the server's own reads and supplied data: is there enough speech? */
+function fromSegments(
+  community: CommunityState | "skipped",
+  info: VideoInfo,
+  track: CaptionTrack,
+  segments: TranscriptSegment[],
+  deps: PipelineDeps,
+): Prepared {
+  const transcript = deps.youtube.buildTranscriptText(segments, info.lengthSeconds);
   if (transcript.speechChars < MIN_SPEECH_CHARS) {
     return {
       kind: "stop",
@@ -137,8 +158,97 @@ export async function prepare(videoId: string, deps: PipelineDeps): Promise<Prep
   return { kind: "ready", community, info, track, transcript };
 }
 
+function infoFromSupply(videoId: string, video: SuppliedVideo, track: SupplyTrack): VideoInfo {
+  return {
+    videoId,
+    title: video.title,
+    author: video.author,
+    channelId: video.channelId,
+    lengthSeconds: video.lengthSeconds,
+    viewCount: video.viewCount,
+    keywords: video.keywords,
+    shortDescription: video.shortDescription,
+    isLive: video.isLive,
+    isLiveContent: video.isLiveContent,
+    isUpcoming: video.isUpcoming,
+    isPrivate: video.isPrivate,
+    isCrawlable: video.isCrawlable,
+    musicVideoType: video.musicVideoType,
+    // The supplier read the track itself; there is no URL for the server to fetch.
+    captionTracks: track === null ? [] : [{ baseUrl: "", ...track }],
+  };
+}
+
+type SupplyTrack = { languageCode: string; kind: "asr" | "manual" } | null;
+
+/**
+ * The same steps as `prepare`, with the YouTube reads replaced by what a supplier sent.
+ * DeArrow is still asked, and a title is still never generated unless it positively says none.
+ */
+export async function prepareSupplied(
+  videoId: string,
+  supply: SupplyData,
+  deps: PipelineDeps,
+): Promise<Prepared> {
+  const community = await communityTitleState(videoId, deps.fetchFn, deps.dearrowApi);
+  if (community === "yes") {
+    return { kind: "stop", community, outcome: none("community", "community_title", DAY) };
+  }
+  if (community === "unknown") {
+    return {
+      kind: "stop",
+      community,
+      outcome: none("failed", "dearrow_unreachable", 5 * MIN),
+    };
+  }
+  if (supply.unavailable === true) {
+    return { kind: "stop", community, outcome: none("ineligible", "unavailable", 7 * DAY) };
+  }
+
+  const info = infoFromSupply(videoId, supply.video, supply.track);
+  const eligibility = deps.youtube.checkEligibility(info, { minViews: deps.minViews });
+  if (!eligibility.eligible) {
+    return {
+      kind: "stop",
+      community,
+      info,
+      outcome: none("ineligible", eligibility.reason, eligibility.retryAfterSec),
+    };
+  }
+  const track = deps.youtube.pickTrack(info.captionTracks);
+  if (track === null) {
+    return { kind: "stop", community, info, outcome: none("no_transcript", "no_track", 15 * MIN) };
+  }
+  if (supply.segments.length === 0) {
+    return {
+      kind: "stop",
+      community,
+      info,
+      outcome: none("no_transcript", "empty_track", 15 * MIN),
+    };
+  }
+  return fromSegments(community, info, track, supply.segments, deps);
+}
+
 /** Turns a video id into a verdict. Never throws for upstream failures; callers still guard. */
-export async function runPipeline(videoId: string, deps: PipelineDeps): Promise<PipelineOutcome> {
+export function runPipeline(videoId: string, deps: PipelineDeps): Promise<PipelineOutcome> {
+  return conclude("server", () => prepare(videoId, deps), deps);
+}
+
+/** The same verdict from data a supplier sent instead of the server's own YouTube reads. */
+export function runSupplied(
+  videoId: string,
+  supply: SupplyData,
+  deps: PipelineDeps,
+): Promise<PipelineOutcome> {
+  return conclude("supplied", () => prepareSupplied(videoId, supply, deps), deps);
+}
+
+async function conclude(
+  source: TitleSource,
+  run: () => Promise<Prepared>,
+  deps: PipelineDeps,
+): Promise<PipelineOutcome> {
   const started = Date.now();
   let outcome: PipelineOutcome;
   let provider: string | undefined;
@@ -147,7 +257,7 @@ export async function runPipeline(videoId: string, deps: PipelineDeps): Promise<
   let chars: number | undefined;
 
   try {
-    const prepared = await prepare(videoId, deps);
+    const prepared = await run();
     if (prepared.kind === "stop") {
       outcome = prepared.outcome;
     } else {
@@ -190,20 +300,21 @@ export async function runPipeline(videoId: string, deps: PipelineDeps): Promise<
     outcome = { kind: "error", message: error instanceof Error ? error.message : String(error) };
   }
 
-  logRun(outcome, Date.now() - started, { provider, model, track, chars });
+  logRun(outcome, Date.now() - started, { source, provider, model, track, chars });
   return outcome;
 }
 
 function logRun(
   outcome: PipelineOutcome,
   ms: number,
-  extra: { provider?: string; model?: string; track?: string; chars?: number },
+  extra: { source: TitleSource; provider?: string; model?: string; track?: string; chars?: number },
 ): void {
   // No video id and no free text: the log line is grouped with the request that caused it,
   // so anything naming a video would be tied to a caller.
   console.log(
     JSON.stringify({
       evt: "generate",
+      source: extra.source,
       outcome: outcome.kind,
       reason: outcome.kind === "none" ? outcome.reason : undefined,
       ms,

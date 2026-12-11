@@ -15,11 +15,14 @@ export function errorJson(
   return json({ error }, status, headers);
 }
 
-/** Reads a request body as text, refusing anything over `limit` bytes. */
-export async function readLimited(request: Request, limit: number): Promise<string | null> {
+/** Reads a request body as text. "too_large" when it is over `limit` bytes. */
+export async function readBounded(
+  request: Request,
+  limit: number,
+): Promise<{ text: string } | "too_large"> {
   const declared = Number(request.headers.get("content-length") ?? "0");
-  if (declared > limit) return null;
-  if (request.body === null) return "";
+  if (declared > limit) return "too_large";
+  if (request.body === null) return { text: "" };
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -29,7 +32,7 @@ export async function readLimited(request: Request, limit: number): Promise<stri
     total += value.byteLength;
     if (total > limit) {
       await reader.cancel();
-      return null;
+      return "too_large";
     }
     chunks.push(value);
   }
@@ -39,7 +42,13 @@ export async function readLimited(request: Request, limit: number): Promise<stri
     all.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder().decode(all);
+  return { text: new TextDecoder().decode(all) };
+}
+
+/** Reads a request body as text, refusing anything over `limit` bytes. */
+export async function readLimited(request: Request, limit: number): Promise<string | null> {
+  const body = await readBounded(request, limit);
+  return body === "too_large" ? null : body.text;
 }
 
 /** Parses a JSON object body; null when it is too large, not JSON, or not an object. */
