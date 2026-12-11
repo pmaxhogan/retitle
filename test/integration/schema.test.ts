@@ -12,6 +12,8 @@ beforeEach(async () => {
 
 /** The schema exactly as the first deployment created it (v1), with no schema_version. */
 const V1 = [
+  "DROP TABLE IF EXISTS google_tokens",
+  "DROP TABLE IF EXISTS channels",
   "DROP TABLE IF EXISTS wanted",
   "DROP TABLE IF EXISTS titles",
   "DROP TABLE IF EXISTS tokens",
@@ -33,10 +35,10 @@ describe("schema versions", () => {
       state.storage.sql.exec("SELECT value FROM kv WHERE key = 'schema_version'").one(),
     );
     expect(version).toEqual({ value: String(SCHEMA_VERSION) });
-    expect(SCHEMA_VERSION).toBe(2);
+    expect(SCHEMA_VERSION).toBe(3);
   });
 
-  it("upgrades a v1 database to v2 and keeps its rows", async () => {
+  it("upgrades a v1 database to the newest version and keeps its rows", async () => {
     const hash = await sha256Hex("rt_legacy");
     await runInDurableObject(store(), (_i: Store, state) => {
       const sql = state.storage.sql;
@@ -55,7 +57,7 @@ describe("schema versions", () => {
       migrate(sql);
 
       expect(sql.exec("SELECT value FROM kv WHERE key = 'schema_version'").one()).toEqual({
-        value: "2",
+        value: "3",
       });
       expect(sql.exec("SELECT video_id, title, source FROM titles").one()).toEqual({
         video_id: "legacyvideo",
@@ -73,6 +75,8 @@ describe("schema versions", () => {
         value: "3",
       });
       expect(sql.exec("SELECT COUNT(*) AS n FROM wanted").one()).toEqual({ n: 0 });
+      expect(sql.exec("SELECT COUNT(*) AS n FROM channels").one()).toEqual({ n: 0 });
+      expect(sql.exec("SELECT COUNT(*) AS n FROM google_tokens").one()).toEqual({ n: 0 });
     });
 
     // The upgraded token works through the normal API, as a supplier.
@@ -92,6 +96,43 @@ describe("schema versions", () => {
     ).toEqual({ k: { title: "Old title" } });
   });
 
+  it("upgrades a v2 database to v3 and keeps its rows", async () => {
+    await runInDurableObject(store(), (_i: Store, state) => {
+      const sql = state.storage.sql;
+      sql.exec("DROP TABLE google_tokens");
+      sql.exec("DROP TABLE channels");
+      sql.exec("INSERT OR REPLACE INTO kv (key, value) VALUES ('schema_version', '2')");
+      sql.exec(
+        `INSERT INTO titles (video_id, key, prefix, status, title, attempts, created_at, updated_at, source)
+         VALUES ('v2video', 'k', 'kkkk', 'ok', 'Kept', 1, 5, 5, 'supplied')`,
+      );
+      sql.exec(
+        "INSERT INTO tokens (id, hash, label, role, created_at) VALUES ('tk_v2', 'h', 'f', 'fetcher', 7)",
+      );
+      sql.exec(
+        "INSERT INTO wanted (video_id, origin, not_before, leased_until, attempts, created_at) VALUES ('wanted1', 'push', 9, 0, 2, 3)",
+      );
+
+      migrate(sql);
+
+      expect(sql.exec("SELECT value FROM kv WHERE key = 'schema_version'").one()).toEqual({
+        value: "3",
+      });
+      expect(sql.exec("SELECT title, source FROM titles").one()).toEqual({
+        title: "Kept",
+        source: "supplied",
+      });
+      expect(sql.exec("SELECT role FROM tokens").one()).toEqual({ role: "fetcher" });
+      expect(sql.exec("SELECT origin, not_before, attempts FROM wanted").one()).toEqual({
+        origin: "push",
+        not_before: 9,
+        attempts: 2,
+      });
+      expect(sql.exec("SELECT COUNT(*) AS n FROM channels").one()).toEqual({ n: 0 });
+      expect(sql.exec("SELECT COUNT(*) AS n FROM google_tokens").one()).toEqual({ n: 0 });
+    });
+  });
+
   it("is a no-op on a current database, and safe to run again", async () => {
     await store().createToken("keep", NOW, "fetcher");
     await runInDurableObject(store(), (_i: Store, state) => {
@@ -107,7 +148,7 @@ describe("schema versions", () => {
       sql.exec("DELETE FROM kv WHERE key = 'schema_version'");
       migrate(sql);
       expect(sql.exec("SELECT value FROM kv WHERE key = 'schema_version'").one()).toEqual({
-        value: "2",
+        value: "3",
       });
     });
   });
@@ -118,7 +159,7 @@ describe("schema versions", () => {
       sql.exec("INSERT OR REPLACE INTO kv (key, value) VALUES ('schema_version', 'garbage')");
       migrate(sql);
       expect(sql.exec("SELECT value FROM kv WHERE key = 'schema_version'").one()).toEqual({
-        value: "2",
+        value: "3",
       });
     });
   });
@@ -127,7 +168,15 @@ describe("schema versions", () => {
     const stub = env.STORE.get(env.STORE.idFromName("empty"));
     await runInDurableObject(stub, (_i, state) => {
       const sql = state.storage.sql;
-      for (const t of ["wanted", "titles", "tokens", "counters", "kv"]) {
+      for (const t of [
+        "google_tokens",
+        "channels",
+        "wanted",
+        "titles",
+        "tokens",
+        "counters",
+        "kv",
+      ]) {
         sql.exec(`DROP TABLE IF EXISTS ${t}`);
       }
       migrate(sql);
@@ -135,7 +184,15 @@ describe("schema versions", () => {
         .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'")
         .toArray()
         .map((r) => r.name);
-      for (const t of ["wanted", "titles", "tokens", "counters", "kv"]) {
+      for (const t of [
+        "google_tokens",
+        "channels",
+        "wanted",
+        "titles",
+        "tokens",
+        "counters",
+        "kv",
+      ]) {
         expect(tables).toContain(t);
       }
     });

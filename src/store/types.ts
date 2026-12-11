@@ -130,4 +130,23 @@ export interface Stats {
   tokens: { active: number; revoked: number };
   breaker: { open: boolean; until: number; consecutive: number };
   today: { generations: number; reads: number };
+  precompute: {
+    channels: { manual: number; api: number };
+    /** Channels whose hub subscription is currently verified. */
+    hubLive: number;
+    gone: number;
+    googleTokens: number;
+    /** Videos queued ahead of demand today. */
+    queuedToday: number;
+  };
 }
+
+export interface PrecomputeLimits {
+  /** Most channels the list holds. */
+  channelsMax: number;
+  /** Most push and feed videos newly queued per UTC day. */
+  perDay: number;
+  wantedMax: number;
+}
+
+export type ChannelSource = "manual" | "api";

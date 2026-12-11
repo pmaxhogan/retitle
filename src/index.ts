@@ -2,6 +2,7 @@ import { admin } from "./api/admin.ts";
 import { makeCtx, type Ctx, type Deps } from "./api/context.ts";
 import { generate, health, lookup, wanted } from "./api/public.ts";
 import { clockSeconds } from "./api/context.ts";
+import { precomputeRoute } from "./api/precompute.ts";
 import { runTick } from "./api/tick.ts";
 import type { Env } from "./env.ts";
 import { llm, makeProviders } from "./llm/index.ts";
@@ -35,7 +36,7 @@ async function route(c: Ctx): Promise<Response> {
   if (pathname === "/admin" || pathname.startsWith("/admin/")) {
     return admin(c, pathname.slice("/admin".length));
   }
-  return NOT_FOUND();
+  return (await precomputeRoute(c, pathname)) ?? NOT_FOUND();
 }
 
 /** Builds the Worker handler around injected dependencies; tests pass fakes. */

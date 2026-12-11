@@ -14,6 +14,7 @@ import { migrate } from "./schema.ts";
 import type {
   BeginArgs,
   BeginResult,
+  ChannelSource,
   FinishArgs,
   FinishResult,
   GenLimits,
@@ -21,6 +22,7 @@ import type {
   LeaseResult,
   LookupArgs,
   LookupResult,
+  PrecomputeLimits,
   Stats,
   SupplyBeginArgs,
   SupplyBeginOutcome,
@@ -48,6 +50,15 @@ const UNCONFIRMED = "unconfirmed";
 const GAVE_UP_RETRY = 7 * DAY;
 const MAX_LEASE = 20;
 const NEED_RETRY_MIN = 30;
+const CHANNEL_ID = /^UC[A-Za-z0-9_-]{22}$/;
+const CHANNEL_EXPIRY = 30 * DAY;
+const EXPIRE_BATCH = 50;
+const HUB_RENEW_AHEAD = DAY;
+const HUB_REQUEST_SPACING = 3600;
+const GOOGLE_PULL_INTERVAL = DAY;
+const GOOGLE_MAX_FAILS = 14;
+/** A push or feed video whose captions are not there yet is tried again, this many times. */
+const MAX_CAPTION_ATTEMPTS = 5;
 const NEED_RETRY_MAX = 300;
 
 type TitleRow = {
@@ -277,13 +288,26 @@ export class Store extends DurableObject<Env> {
     // A supplier's "gone" keeps the video queued so a fetcher or the server confirms it.
     const unconfirmed =
       args.unconfirmed === true && outcome.kind === "none" && outcome.reason === "ineligible";
+    // A fresh upload often gets its captions later: precompute rows wait for them.
+    const queued = sql
+      .exec<{ origin: string; attempts: number }>(
+        "SELECT origin, attempts FROM wanted WHERE video_id = ?",
+        videoId,
+      )
+      .toArray()[0];
+    const awaitCaptions =
+      outcome.kind === "none" &&
+      outcome.reason === "no_transcript" &&
+      queued !== undefined &&
+      queued.origin !== "ondemand" &&
+      queued.attempts < MAX_CAPTION_ATTEMPTS;
     if (unconfirmed) {
       sql.exec(
         "UPDATE wanted SET not_before = ?, leased_until = 0 WHERE video_id = ?",
         now,
         videoId,
       );
-    } else {
+    } else if (!awaitCaptions) {
       sql.exec("DELETE FROM wanted WHERE video_id = ?", videoId);
     }
     // Only a read of YouTube that was answered tells us the block has lifted.
@@ -318,7 +342,7 @@ export class Store extends DurableObject<Env> {
         }
         const retryAfter =
           now + Math.max(outcome.retryAfterSec, noneBackoff(outcome.reason, attempts));
-        return storeNone(
+        const stored = storeNone(
           sql,
           videoId,
           key,
@@ -329,6 +353,14 @@ export class Store extends DurableObject<Env> {
           retryAfter,
           source,
         );
+        if (awaitCaptions) {
+          sql.exec(
+            "UPDATE wanted SET not_before = ?, leased_until = 0 WHERE video_id = ?",
+            retryAfter,
+            videoId,
+          );
+        }
+        return stored;
       }
       case "error": {
         const retryAfter = now + errorBackoff(attempts);
@@ -450,6 +482,238 @@ export class Store extends DurableObject<Env> {
     }
   }
 
+  // ------------------------------------------------------------- precompute
+
+  /** The secret hub secrets and OAuth state derive from; created on first use. */
+  async getMasterKey(): Promise<string> {
+    const sql = this.ctx.storage.sql;
+    const row = sql
+      .exec<{ value: string }>("SELECT value FROM kv WHERE key = 'master_key'")
+      .toArray()[0];
+    if (row !== undefined) return row.value;
+    const key = base64Url(crypto.getRandomValues(new Uint8Array(32)));
+    setKv(sql, "master_key", key);
+    return key;
+  }
+
+  /** Public mode lets anyone in; otherwise the hash must belong to a live token. */
+  async checkInvite(tokenHash: string | null, publicMode: boolean): Promise<boolean> {
+    return authenticate(this.ctx.storage.sql, tokenHash, publicMode).ok;
+  }
+
+  /**
+   * Adds channels to the shared list. A repeat only refreshes last_seen_at (and a manual add
+   * makes the channel permanent); a new channel past the cap is counted in `dropped`.
+   */
+  async addChannels(
+    ids: string[],
+    source: ChannelSource,
+    now: number,
+    max = DEFAULT_CHANNELS_MAX,
+  ): Promise<{ added: number; total: number; dropped: number }> {
+    const sql = this.ctx.storage.sql;
+    let total = count(sql, "channels");
+    let added = 0;
+    let dropped = 0;
+    for (const id of new Set(ids)) {
+      if (!CHANNEL_ID.test(id)) continue;
+      const known = sql.exec("SELECT 1 FROM channels WHERE channel_id = ?", id).toArray().length;
+      if (known > 0) {
+        sql.exec(
+          `UPDATE channels SET last_seen_at = ?, source = CASE WHEN ? = 'manual' THEN 'manual' ELSE source END
+           WHERE channel_id = ?`,
+          now,
+          source,
+          id,
+        );
+      } else if (total >= max) {
+        dropped++;
+      } else {
+        sql.exec(
+          "INSERT INTO channels (channel_id, source, added_at, last_seen_at, next_poll_at) VALUES (?, ?, ?, ?, ?)",
+          id,
+          source,
+          now,
+          now,
+          now,
+        );
+        total++;
+        added++;
+      }
+    }
+    return { added, total, dropped };
+  }
+
+  async hasChannel(id: string): Promise<boolean> {
+    return (
+      this.ctx.storage.sql.exec("SELECT 1 FROM channels WHERE channel_id = ?", id).toArray()
+        .length > 0
+    );
+  }
+
+  /** Channels whose hub lease ends within a day and that were not asked in the last hour. */
+  async dueHubRenewals(now: number, limit: number): Promise<string[]> {
+    return this.ctx.storage.sql
+      .exec<{ channel_id: string }>(
+        `SELECT channel_id FROM channels
+         WHERE hub_gone = 0 AND hub_lease_until < ? AND hub_requested_at < ?
+         ORDER BY hub_requested_at, channel_id LIMIT ?`,
+        now + HUB_RENEW_AHEAD,
+        now - HUB_REQUEST_SPACING,
+        limit,
+      )
+      .toArray()
+      .map((r) => r.channel_id);
+  }
+
+  async markHubRequested(id: string, now: number): Promise<void> {
+    this.ctx.storage.sql.exec(
+      "UPDATE channels SET hub_requested_at = ? WHERE channel_id = ?",
+      now,
+      id,
+    );
+  }
+
+  async markHubVerified(id: string, leaseUntil: number): Promise<void> {
+    this.ctx.storage.sql.exec(
+      "UPDATE channels SET hub_lease_until = ? WHERE channel_id = ?",
+      leaseUntil,
+      id,
+    );
+  }
+
+  async markHubGone(id: string): Promise<void> {
+    this.ctx.storage.sql.exec("UPDATE channels SET hub_gone = 1 WHERE channel_id = ?", id);
+  }
+
+  async dueFeedPolls(now: number, limit: number): Promise<string[]> {
+    return this.ctx.storage.sql
+      .exec<{ channel_id: string }>(
+        `SELECT channel_id FROM channels WHERE hub_gone = 0 AND next_poll_at <= ?
+         ORDER BY next_poll_at, channel_id LIMIT ?`,
+        now,
+        limit,
+      )
+      .toArray()
+      .map((r) => r.channel_id);
+  }
+
+  async markFeedPolled(id: string, nextPollAt: number): Promise<void> {
+    this.ctx.storage.sql.exec(
+      "UPDATE channels SET next_poll_at = ? WHERE channel_id = ?",
+      nextPollAt,
+      id,
+    );
+  }
+
+  /** Drops api-sourced channels nobody has re-listed for 30 days; returns them to unsubscribe. */
+  async expireChannels(now: number): Promise<string[]> {
+    return this.ctx.storage.sql
+      .exec<{ channel_id: string }>(
+        `DELETE FROM channels WHERE channel_id IN (
+           SELECT channel_id FROM channels WHERE source = 'api' AND last_seen_at < ?
+           ORDER BY last_seen_at, channel_id LIMIT ?)
+         RETURNING channel_id`,
+        now - CHANNEL_EXPIRY,
+        EXPIRE_BATCH,
+      )
+      .toArray()
+      .map((r) => r.channel_id);
+  }
+
+  /** Queues new uploads ahead of demand, within a daily cap. Returns how many were newly queued. */
+  async enqueueVideos(
+    items: { videoId: string; notBefore: number }[],
+    origin: "push" | "feed",
+    now: number,
+    limits: Pick<PrecomputeLimits, "perDay" | "wantedMax">,
+  ): Promise<number> {
+    const sql = this.ctx.storage.sql;
+    const day = windowStart(now, DAY);
+    let queued = 0;
+    for (const item of items) {
+      if (counter(sql, "g:pre:day", day) >= limits.perDay) break;
+      if (enqueue(sql, [item.videoId], origin, item.notBefore, now, limits.wantedMax) > 0) {
+        bump(sql, "g:pre:day", day);
+        queued++;
+      }
+    }
+    return queued;
+  }
+
+  async saveGoogleToken(row: {
+    id: string;
+    enc: string;
+    manageHash: string;
+    now: number;
+  }): Promise<void> {
+    this.ctx.storage.sql.exec(
+      `INSERT INTO google_tokens (id, enc, manage_hash, created_at, last_pull_at, last_ok_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      row.id,
+      row.enc,
+      row.manageHash,
+      row.now,
+      row.now,
+      row.now,
+    );
+  }
+
+  async dueGoogleTokens(now: number, limit: number): Promise<{ id: string; enc: string }[]> {
+    return this.ctx.storage.sql
+      .exec<{ id: string; enc: string }>(
+        "SELECT id, enc FROM google_tokens WHERE last_pull_at < ? ORDER BY last_pull_at, id LIMIT ?",
+        now - GOOGLE_PULL_INTERVAL,
+        limit,
+      )
+      .toArray();
+  }
+
+  /** A failed pull is retried next day; after two weeks of failures the token is dropped. */
+  async markGooglePulled(id: string, now: number, ok: boolean): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    if (ok) {
+      sql.exec(
+        "UPDATE google_tokens SET last_pull_at = ?, last_ok_at = ?, fails = 0 WHERE id = ?",
+        now,
+        now,
+        id,
+      );
+      return;
+    }
+    sql.exec("UPDATE google_tokens SET last_pull_at = ?, fails = fails + 1 WHERE id = ?", now, id);
+    sql.exec("DELETE FROM google_tokens WHERE id = ? AND fails >= ?", id, GOOGLE_MAX_FAILS);
+  }
+
+  async deleteGoogleToken(id: string): Promise<void> {
+    this.ctx.storage.sql.exec("DELETE FROM google_tokens WHERE id = ?", id);
+  }
+
+  async findGoogleTokenByManageHash(hash: string): Promise<{ id: string; enc: string } | null> {
+    return (
+      this.ctx.storage.sql
+        .exec<{ id: string; enc: string }>(
+          "SELECT id, enc FROM google_tokens WHERE manage_hash = ?",
+          hash,
+        )
+        .toArray()[0] ?? null
+    );
+  }
+
+  /** A fixed-window counter for callers with no token: true while `key` is within `limit`. */
+  async hit(
+    key: string,
+    spanSec: number,
+    limit: number,
+    now: number,
+  ): Promise<{ ok: boolean; retryAfterSec: number }> {
+    const sql = this.ctx.storage.sql;
+    const win = windowStart(now, spanSec);
+    if (counter(sql, key, win) >= limit) return { ok: false, retryAfterSec: win + spanSec - now };
+    bump(sql, key, win);
+    return { ok: true, retryAfterSec: 0 };
+  }
+
   // ----------------------------------------------------------------- tokens
 
   async createToken(
@@ -509,6 +773,13 @@ export class Store extends DurableObject<Env> {
       tokens: { active: 0, revoked: 0 },
       breaker: { open: false, until: 0, consecutive: 0 },
       today: { generations: 0, reads: 0 },
+      precompute: {
+        channels: { manual: 0, api: 0 },
+        hubLive: 0,
+        gone: 0,
+        googleTokens: 0,
+        queuedToday: 0,
+      },
     };
     const groups = sql
       .exec<{ status: string; reason: string | null; source: string; n: number }>(
@@ -552,6 +823,24 @@ export class Store extends DurableObject<Env> {
       consecutive: kvNumber(sql, "breaker_consecutive"),
     };
     const day = windowStart(now, DAY);
+    for (const c of sql
+      .exec<{ source: string; n: number }>(
+        "SELECT source, COUNT(*) AS n FROM channels GROUP BY source",
+      )
+      .toArray()) {
+      if (c.source === "manual" || c.source === "api") stats.precompute.channels[c.source] = c.n;
+    }
+    stats.precompute.hubLive = sql
+      .exec<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM channels WHERE hub_gone = 0 AND hub_lease_until > ?",
+        now,
+      )
+      .one().n;
+    stats.precompute.gone = sql
+      .exec<{ n: number }>("SELECT COUNT(*) AS n FROM channels WHERE hub_gone = 1")
+      .one().n;
+    stats.precompute.googleTokens = count(sql, "google_tokens");
+    stats.precompute.queuedToday = counter(sql, "g:pre:day", day);
     stats.today = {
       generations: counter(sql, "g:gen:day", day),
       reads: counter(sql, "g:read:day", day),
@@ -617,6 +906,10 @@ function cachedResponse(row: TitleRow, now: number): GenerateResponse | null {
     };
   }
   return null;
+}
+
+function count(sql: SqlStorage, table: "channels" | "google_tokens"): number {
+  return sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`).one().n;
 }
 
 function counter(sql: SqlStorage, key: string, win: number): number {
@@ -730,6 +1023,7 @@ function storeNone(
 // ----------------------------------------------------------- queue helpers
 
 const DEFAULT_WANTED_MAX = 5000;
+const DEFAULT_CHANNELS_MAX = 5000;
 
 /** Marks a video as being generated now by whoever called. */
 function claim(sql: SqlStorage, videoId: string, key: string, now: number): void {

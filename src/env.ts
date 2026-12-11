@@ -21,9 +21,17 @@ export interface Env {
   WANTED_MAX: string;
   SUPPLY_PER_TOKEN_PER_MIN: string;
   SUPPLY_PER_TOKEN_PER_DAY: string;
+  PRECOMPUTE: string;
+  PUBLIC_ORIGIN: string;
+  REPO_URL: string;
+  CHANNELS_MAX: string;
+  PRECOMPUTE_PER_DAY: string;
 
   ADMIN_TOKEN?: string;
   ANTHROPIC_API_KEY?: string;
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  GOOGLE_TOKEN_KEY?: string;
 }

@@ -624,6 +624,13 @@ describe("stats, purge", () => {
       tokens: { active: 1, revoked: 1 },
       breaker: { open: false, until: 0, consecutive: 0 },
       today: { generations: 5, reads: 2 },
+      precompute: {
+        channels: { manual: 0, api: 0 },
+        hubLive: 0,
+        gone: 0,
+        googleTokens: 0,
+        queuedToday: 0,
+      },
     });
     // Another day starts from zero.
     expect((await store().stats(NOW + DAY)).today).toEqual({ generations: 0, reads: 0 });

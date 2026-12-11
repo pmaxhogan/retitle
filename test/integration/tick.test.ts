@@ -1,4 +1,9 @@
-import { createExecutionContext, reset, waitOnExecutionContext } from "cloudflare:test";
+import {
+  createExecutionContext,
+  reset,
+  runInDurableObject,
+  waitOnExecutionContext,
+} from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { runTick as exportedRunTick } from "../../src/index.ts";
@@ -49,12 +54,45 @@ describe("runTick", () => {
     expect(h.llm.requests).toHaveLength(3);
   });
 
-  it("answers with a none verdict like a request would", async () => {
+  it("answers with a none verdict like a request would, and clears an on-demand row", async () => {
+    const h = harness({ youtube: fakeYouTube({ track: null }) });
+    await store().enqueueWanted([W1], "ondemand", 0, NOW);
+    await runTick(env, h.deps, NOW);
+    expect(await store().peek(W1, NOW)).toMatchObject({ status: "none", reason: "no_transcript" });
+    expect((await store().stats(NOW)).wanted.ondemand).toBe(0);
+  });
+
+  it("keeps a precompute video without captions queued for when they may exist", async () => {
     const h = harness({ youtube: fakeYouTube({ track: null }) });
     await store().enqueueWanted([W1], "feed", 0, NOW);
     await runTick(env, h.deps, NOW);
-    expect(await store().peek(W1, NOW)).toMatchObject({ status: "none", reason: "no_transcript" });
-    expect((await store().stats(NOW)).wanted.feed).toBe(0);
+    const due = () =>
+      runInDurableObject(store(), (_i, state) =>
+        state.storage.sql.exec("SELECT not_before, leased_until FROM wanted").one(),
+      );
+    expect(await due()).toEqual({ not_before: NOW + 15 * 60, leased_until: 0 });
+    expect(
+      await store().serverBatch(NOW + 15 * 60 - 1, 2, { ytFetchPerMin: 6, dailyGenBudget: 99 }),
+    ).toEqual([]);
+    expect((await store().stats(NOW)).wanted.feed).toBe(1);
+  });
+
+  it("gives up on missing captions after five tries, for push and feed rows alike", async () => {
+    for (const origin of ["push", "feed"] as const) {
+      await reset();
+      const youtube = fakeYouTube({ track: null });
+      let clock = NOW;
+      const h = harness({ youtube, now: () => clock * 1000 });
+      await store().enqueueWanted([W1], origin, 0, NOW);
+      let ticks = 0;
+      while ((await store().stats(clock)).wanted[origin] > 0 && ticks < 12) {
+        await runTick(env, h.deps, clock);
+        clock += 24 * 3600 * 2;
+        ticks++;
+      }
+      expect(ticks).toBe(5);
+      expect(youtube.calls.filter((c) => c === "player")).toHaveLength(5);
+    }
   });
 
   it("opens the breaker on a bot check, leaves the video queued, and hands the rest back", async () => {

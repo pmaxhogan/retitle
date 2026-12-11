@@ -27,6 +27,20 @@ const STEPS: ((sql: SqlStorage) => void)[] = [
       leased_until INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL)`);
   },
+  // v3: precompute. Channels are a shared list with no link to whoever added them. The only
+  // row tied to a person is a sealed Google token, and nothing here points from it to a
+  // channel or a video.
+  (sql) => {
+    sql.exec(`CREATE TABLE IF NOT EXISTS channels (
+      channel_id TEXT PRIMARY KEY, source TEXT NOT NULL, added_at INTEGER NOT NULL,
+      last_seen_at INTEGER NOT NULL, hub_requested_at INTEGER NOT NULL DEFAULT 0,
+      hub_lease_until INTEGER NOT NULL DEFAULT 0, hub_gone INTEGER NOT NULL DEFAULT 0,
+      next_poll_at INTEGER NOT NULL DEFAULT 0)`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS google_tokens (
+      id TEXT PRIMARY KEY, enc TEXT NOT NULL, manage_hash TEXT NOT NULL UNIQUE,
+      created_at INTEGER NOT NULL, last_pull_at INTEGER NOT NULL DEFAULT 0,
+      last_ok_at INTEGER NOT NULL DEFAULT 0, fails INTEGER NOT NULL DEFAULT 0)`);
+  },
 ];
 
 export const SCHEMA_VERSION = STEPS.length;

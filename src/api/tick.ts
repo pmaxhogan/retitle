@@ -1,7 +1,9 @@
 import type { Env } from "../env.ts";
+import { tickPrecompute } from "../precompute/index.ts";
 import { runPipeline } from "../pipeline.ts";
 import { getStore } from "../store/client.ts";
 import { genLimits, type Deps } from "./context.ts";
+import { makePrecomputeDeps, precomputeEnabled } from "./precompute.ts";
 import { settle } from "./settle.ts";
 
 /** Videos the server reads itself per minute. YouTube is paced gently on purpose. */
@@ -13,6 +15,19 @@ export const TICK_BATCH = 2;
  */
 export async function runTick(env: Env, deps: Deps, now: number): Promise<void> {
   const store = getStore(env);
+  if (precomputeEnabled(env)) {
+    try {
+      // Logs its own counts (when any is non-zero); a failure here must not stop the server batch.
+      await tickPrecompute(makePrecomputeDeps(env, deps));
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          evt: "precompute_tick_failed",
+          message: error instanceof Error ? error.message : "unknown",
+        }),
+      );
+    }
+  }
   const ids = await store.serverBatch(now, TICK_BATCH, genLimits(env));
   for (const [index, videoId] of ids.entries()) {
     const result = await settle(env, deps, videoId, "server", (pipeline) =>

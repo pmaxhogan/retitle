@@ -38,12 +38,23 @@
     "WANTED_MAX": "5000",
     "SUPPLY_PER_TOKEN_PER_MIN": "20",
     "SUPPLY_PER_TOKEN_PER_DAY": "1000",
+    // Titles ahead of demand: /connect (channel import, Google sign-in), WebSub pushes and
+    // feed polling. "false" turns every /connect and /websub route off; /privacy stays.
+    "PRECOMPUTE": "true",
+    "PUBLIC_ORIGIN": "https://retitle.maxhogan.dev",
+    "REPO_URL": "https://github.com/pmaxhogan/retitle",
+    // Most channels the shared list holds, and most videos queued ahead of demand per UTC day.
+    "CHANNELS_MAX": "5000",
+    "PRECOMPUTE_PER_DAY": "300",
   },
-  // Every minute: retry videos the server could not read, when YouTube lets it.
+  // Every minute: precompute upkeep, then retry videos the server could not read, when YouTube lets it.
   "triggers": { "crons": ["* * * * *"] },
   // Secrets, set with `wrangler secret put` or in the dashboard, never here:
   //   ADMIN_TOKEN          bearer token for /admin (scripts, first setup)
   //   ANTHROPIC_API_KEY    optional; turns the "anthropic" provider on
   //   ACCESS_TEAM_DOMAIN   <team>.cloudflareaccess.com, to put /admin behind Cloudflare Access
   //   ACCESS_AUD           the Access application's audience tag
+  //   GOOGLE_CLIENT_ID     optional; Google sign-in on /connect needs all three of these
+  //   GOOGLE_CLIENT_SECRET   (OAuth client, youtube.readonly scope)
+  //   GOOGLE_TOKEN_KEY     base64 of 32 random bytes; encrypts the stored refresh tokens
 }
