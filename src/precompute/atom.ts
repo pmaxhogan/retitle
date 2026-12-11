@@ -15,8 +15,6 @@ const MAX_ENTRIES = 50;
 const MAX_INPUT_CHARS = 512 * 1024;
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 const CHANNEL_ID = /^UC[A-Za-z0-9_-]{22}$/;
-// Only real <entry> elements: <at:deleted-entry> never matches the leading "<entry".
-const ENTRY = /<entry(?:\s[^>]*)?>([\s\S]*?)<\/entry>/g;
 
 const NAMED: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
 
@@ -33,12 +31,34 @@ function decodeEntities(text: string): string {
   });
 }
 
+/**
+ * Inner text of the first `<tag ...>...</tag>` at or after `from`, found with indexOf so the
+ * cost stays linear however many unclosed tags the input holds. `end` is where scanning resumes.
+ */
+function element(text: string, tag: string, from: number): { inner: string; end: number } | null {
+  const open = `<${tag}`;
+  const close = `</${tag}>`;
+  let at = text.indexOf(open, from);
+  while (at !== -1) {
+    const next = text[at + open.length];
+    // Skip look-alikes such as <entry-foo> or <at:deleted-entry>.
+    if (next === ">" || next === " " || next === "\t" || next === "\n" || next === "\r") {
+      const tagEnd = text.indexOf(">", at);
+      if (tagEnd === -1) return null;
+      const closeAt = text.indexOf(close, tagEnd);
+      if (closeAt === -1) return null;
+      return { inner: text.slice(tagEnd + 1, closeAt), end: closeAt + close.length };
+    }
+    at = text.indexOf(open, at + open.length);
+  }
+  return null;
+}
+
 function tagText(block: string, tag: string): string | null {
-  const match = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`).exec(block);
-  if (!match) return null;
-  const raw = match[1] ?? "";
-  const cdata = /^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/.exec(raw);
-  return cdata ? (cdata[1] ?? "") : decodeEntities(raw);
+  const found = element(block, tag, 0);
+  if (!found) return null;
+  const cdata = /^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/.exec(found.inner);
+  return cdata ? (cdata[1] ?? "") : decodeEntities(found.inner);
 }
 
 function parseTime(value: string | null): number | null {
@@ -53,9 +73,13 @@ export function parseFeed(xml: string): FeedEntry[] {
   if (typeof xml !== "string" || xml.length > MAX_INPUT_CHARS) return [];
   const entries: FeedEntry[] = [];
   try {
-    for (const match of xml.matchAll(ENTRY)) {
-      if (entries.length >= MAX_ENTRIES) break;
-      const block = match[1] ?? "";
+    let pos = 0;
+    while (entries.length < MAX_ENTRIES) {
+      // Stop at the first entry that never closes: nothing after it can parse either.
+      const found = element(xml, "entry", pos);
+      if (!found) break;
+      pos = found.end;
+      const block = found.inner;
       const videoId = tagText(block, "yt:videoId")?.trim() ?? "";
       if (!VIDEO_ID.test(videoId)) continue;
       const channel = tagText(block, "yt:channelId")?.trim() ?? "";

@@ -6,6 +6,7 @@ export {
   channelIdFromTopic,
   feedUrl,
   channelSecret,
+  callbackKey,
   buildSubscribeRequest,
   subscribe,
   parseVerification,

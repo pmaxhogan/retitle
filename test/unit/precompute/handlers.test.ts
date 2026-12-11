@@ -12,7 +12,7 @@ import {
   handleWebSubVerify,
   tickPrecompute,
 } from "../../../src/precompute/handlers.ts";
-import { channelSecret, feedUrl, topicUrl } from "../../../src/precompute/websub.ts";
+import { callbackKey, channelSecret, feedUrl, topicUrl } from "../../../src/precompute/websub.ts";
 import {
   CH,
   CH2,
@@ -51,6 +51,9 @@ describe("handleConnect / handlePrivacy", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("text/html");
     expect(res.headers.get("content-security-policy")).toContain("default-src 'none'");
+    expect(res.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    expect(res.headers.get("content-security-policy")).not.toContain("form-action");
+    expect(res.headers.get("x-frame-options")).toBe("DENY");
     const body = await res.text();
     expect(body).toContain("/connect/google/start");
   });
@@ -357,50 +360,57 @@ describe("google sign-in", () => {
 });
 
 describe("handleWebSubVerify", () => {
-  const verify = (params: Record<string, string>): Request =>
-    new Request(
-      `https://titles.example.test/websub/${CH}?${new URLSearchParams(params).toString()}`,
-    );
+  const verify = async (params: Record<string, string>, k?: string): Promise<Request> => {
+    const key = k ?? (await callbackKey("master-key-for-tests", CH));
+    const q = new URLSearchParams({ ...params, k: key });
+    return new Request(`https://titles.example.test/websub/${CH}?${q.toString()}`);
+  };
   const ok = { "hub.mode": "subscribe", "hub.topic": topicUrl(CH), "hub.challenge": "chal-123" };
 
   it("echoes the challenge for a known channel and records the lease", async () => {
     const { deps, store } = makeDeps();
     store.channels.add(CH);
-    const res = await handleWebSubVerify(verify({ ...ok, "hub.lease_seconds": "1000" }), CH, deps);
+    const res = await handleWebSubVerify(
+      await verify({ ...ok, "hub.lease_seconds": "7200" }),
+      CH,
+      deps,
+    );
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("text/plain");
     expect(await res.text()).toBe("chal-123");
-    expect(store.verified.get(CH)).toBe(NOW + 1_000_000);
+    expect(store.verified.get(CH)).toBe(NOW + 7_200_000);
   });
 
   it("uses the configured lease when the hub sends none", async () => {
     const { deps, store } = makeDeps();
     store.channels.add(CH);
-    await handleWebSubVerify(verify(ok), CH, deps);
+    await handleWebSubVerify(await verify(ok), CH, deps);
     expect(store.verified.get(CH)).toBe(NOW + 432_000_000);
   });
 
   it("answers 404 for an unknown channel, wrong topic, bad id, bad mode or method", async () => {
     const { deps, store } = makeDeps();
-    expect((await handleWebSubVerify(verify(ok), CH, deps)).status).toBe(404);
+    expect((await handleWebSubVerify(await verify(ok), CH, deps)).status).toBe(404);
     store.channels.add(CH);
     expect(
-      (await handleWebSubVerify(verify({ ...ok, "hub.topic": topicUrl(CH2) }), CH, deps)).status,
+      (await handleWebSubVerify(await verify({ ...ok, "hub.topic": topicUrl(CH2) }), CH, deps))
+        .status,
     ).toBe(404);
     expect(
-      (await handleWebSubVerify(verify({ ...ok, "hub.topic": feedUrl(CH) }), CH, deps)).status,
+      (await handleWebSubVerify(await verify({ ...ok, "hub.topic": feedUrl(CH) }), CH, deps))
+        .status,
     ).toBe(404);
     expect(
-      (await handleWebSubVerify(verify({ ...ok, "hub.mode": "denied" }), CH, deps)).status,
+      (await handleWebSubVerify(await verify({ ...ok, "hub.mode": "denied" }), CH, deps)).status,
     ).toBe(404);
-    expect((await handleWebSubVerify(verify(ok), "../etc", deps)).status).toBe(404);
+    expect((await handleWebSubVerify(await verify(ok), "../etc", deps)).status).toBe(404);
     expect((await handleWebSubVerify(form({}), CH, deps)).status).toBe(405);
     expect(store.verified.size).toBe(0);
   });
 
   it("allows unsubscribe only when the channel is gone", async () => {
     const { deps, store } = makeDeps();
-    const unsub = verify({ ...ok, "hub.mode": "unsubscribe" });
+    const unsub = await verify({ ...ok, "hub.mode": "unsubscribe" });
     store.channels.add(CH);
     expect((await handleWebSubVerify(unsub, CH, deps)).status).toBe(404);
     store.channels.delete(CH);
@@ -417,17 +427,17 @@ describe("handleWebSubPush", () => {
     body: string,
     header: string | null | "good",
     channel = CH,
+    key?: string,
   ): Promise<Response> => {
     const secret = await channelSecret(await deps.store.getMasterKey(), channel);
     const headers: Record<string, string> = {};
     const value = header === "good" ? sign(secret, body) : header;
     if (value) headers["x-hub-signature"] = value;
     return handleWebSubPush(
-      new Request(`https://titles.example.test/websub/${channel}`, {
-        method: "POST",
-        headers,
-        body,
-      }),
+      new Request(
+        `https://titles.example.test/websub/${channel}?k=${key ?? (await callbackKey(await deps.store.getMasterKey(), channel))}`,
+        { method: "POST", headers, body },
+      ),
       channel,
       deps,
     );
@@ -513,6 +523,136 @@ describe("handleWebSubPush", () => {
   });
 });
 
+describe("callback key and body caps", () => {
+  const params = { "hub.mode": "subscribe", "hub.topic": topicUrl(CH), "hub.challenge": "c1" };
+  const url = (k?: string, extra: Record<string, string> = {}): Request =>
+    new Request(
+      `https://titles.example.test/websub/${CH}?${new URLSearchParams({ ...params, ...extra, ...(k === undefined ? {} : { k }) }).toString()}`,
+    );
+
+  it("derives a 32-hex key distinct from the push secret", async () => {
+    const key = await callbackKey("m", CH);
+    expect(key).toMatch(/^[0-9a-f]{32}$/);
+    expect(key).not.toBe((await channelSecret("m", CH)).slice(0, 32));
+    expect(key).not.toBe(await callbackKey("m", CH2));
+    expect(key).not.toBe(await callbackKey("other", CH));
+  });
+
+  it("verification without or with a wrong key is 404 for known and unknown channels alike", async () => {
+    const { deps, store } = makeDeps();
+    const good = await callbackKey(store.masterKey, CH);
+    const wrong = [undefined, "", "0".repeat(32), good.slice(0, 31), good + "0"];
+    for (const known of [true, false]) {
+      if (known) store.channels.add(CH);
+      for (const k of wrong) {
+        expect((await handleWebSubVerify(url(k), CH, deps)).status).toBe(404);
+      }
+    }
+    expect(store.verified.size).toBe(0);
+    const unsub = { "hub.mode": "unsubscribe" };
+    store.channels.clear();
+    expect((await handleWebSubVerify(url(undefined, unsub), CH, deps)).status).toBe(404);
+    expect((await handleWebSubVerify(url(good, unsub), CH, deps)).status).toBe(200);
+  });
+
+  it("clamps the lease to [3600, configured lease]", async () => {
+    const { deps, store } = makeDeps();
+    store.channels.add(CH);
+    const k = await callbackKey(store.masterKey, CH);
+    const lease = async (value: string): Promise<number | undefined> => {
+      await handleWebSubVerify(url(k, { "hub.lease_seconds": value }), CH, deps);
+      return store.verified.get(CH);
+    };
+    expect(await lease("9999999999")).toBe(NOW + 432_000_000);
+    expect(await lease("0")).toBe(NOW + 3_600_000);
+    expect(await lease("86400")).toBe(NOW + 86_400_000);
+  });
+
+  it("push with a missing or wrong key is ignored", async () => {
+    const { deps, store } = makeDeps();
+    store.channels.add(CH);
+    const body = atomFeed(atomEntry("aaaaaaaaaaa", CH, NOW));
+    const secret = await channelSecret(store.masterKey, CH);
+    for (const q of ["", "?k=", `?k=${"0".repeat(32)}`]) {
+      const res = await handleWebSubPush(
+        new Request(`https://titles.example.test/websub/${CH}${q}`, {
+          method: "POST",
+          headers: { "x-hub-signature": sign(secret, body) },
+          body,
+        }),
+        CH,
+        deps,
+      );
+      expect(res.status).toBe(204);
+    }
+    expect(store.queued).toHaveLength(0);
+  });
+
+  const chunked = (chunks: string[], pulled: { n: number }): ReadableStream<Uint8Array> => {
+    const enc = new TextEncoder();
+    let i = 0;
+    return new ReadableStream({
+      pull(controller) {
+        if (i >= chunks.length) return controller.close();
+        pulled.n++;
+        controller.enqueue(enc.encode(chunks[i++]));
+      },
+    });
+  };
+
+  it("stops reading a chunked form body past the cap", async () => {
+    const { deps } = makeDeps({ publicMode: true });
+    const pulled = { n: 0 };
+    const chunk = "x".repeat(100_000);
+    const req = new Request("https://x.test/x", {
+      method: "POST",
+      body: chunked(
+        Array.from({ length: 200 }, () => chunk),
+        pulled,
+      ),
+      duplex: "half",
+    } as RequestInit);
+    expect((await handleImport(req, deps)).status).toBe(413);
+    expect(pulled.n).toBeLessThan(20);
+  });
+
+  it("reads a chunked body that fits", async () => {
+    const { deps, store } = makeDeps({ publicMode: true });
+    const req = new Request("https://x.test/x", {
+      method: "POST",
+      body: chunked(["text=", CH, "%0A", CH2], { n: 0 }),
+      duplex: "half",
+    } as RequestInit);
+    expect((await handleImport(req, deps)).status).toBe(200);
+    expect(store.channels.size).toBe(2);
+  });
+
+  it("ignores a chunked push past 1 MB before checking the signature", async () => {
+    const { deps, store } = makeDeps();
+    store.channels.add(CH);
+    const pulled = { n: 0 };
+    const k = await callbackKey(store.masterKey, CH);
+    const req = new Request(`https://titles.example.test/websub/${CH}?k=${k}`, {
+      method: "POST",
+      body: chunked(
+        Array.from({ length: 100 }, () => "y".repeat(100_000)),
+        pulled,
+      ),
+      duplex: "half",
+    } as RequestInit);
+    expect((await handleWebSubPush(req, CH, deps)).status).toBe(204);
+    expect(pulled.n).toBeLessThan(20);
+    expect(store.queued).toHaveLength(0);
+  });
+
+  it("handles an empty body", async () => {
+    const { deps } = makeDeps({ publicMode: true });
+    expect(
+      (await handleImport(new Request("https://x.test/x", { method: "POST" }), deps)).status,
+    ).toBe(400);
+  });
+});
+
 describe("tickPrecompute", () => {
   const feedRoute =
     (channel: string, make: () => Response | Error): Route =>
@@ -537,7 +677,12 @@ describe("tickPrecompute", () => {
     expect(r.hubFailed).toBe(1);
     expect(store.requested).toEqual([CH, CH2]);
     const body = new URLSearchParams(calls[0]?.init?.body as string);
-    expect(body.get("hub.callback")).toBe(`https://titles.example.test/websub/${CH}`);
+    expect(body.get("hub.callback")).toBe(
+      `https://titles.example.test/websub/${CH}?k=${await callbackKey(store.masterKey, CH)}`,
+    );
+    expect(body.get("hub.callback")).toMatch(
+      /^https:\/\/titles\.example\.test\/websub\/UC[A-Za-z0-9_-]{22}\?k=[0-9a-f]{32}$/,
+    );
     expect(body.get("hub.secret")).toBe(await channelSecret(store.masterKey, CH));
     expect(body.get("hub.mode")).toBe("subscribe");
   });

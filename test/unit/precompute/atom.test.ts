@@ -127,4 +127,19 @@ describe("parseFeed", () => {
     const big = feed(entry("dQw4w9WgXcQ")) + " ".repeat(512 * 1024);
     expect(parseFeed(big)).toEqual([]);
   });
+
+  it("parses 100k unclosed entry tags in linear time", () => {
+    const started = performance.now();
+    expect(parseFeed("<entry>".repeat(100_000))).toEqual([]);
+    expect(parseFeed("<entry><yt:videoId>".repeat(25_000))).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(200);
+  });
+
+  it("ignores look-alike tags and an unterminated start tag", () => {
+    expect(parseFeed("<entry-x>a</entry>")).toEqual([]);
+    expect(parseFeed("<entry")).toEqual([]);
+    expect(parseFeed("<entry foo")).toEqual([]);
+    const lookalike = feed(entry("dQw4w9WgXcQ").replace("<title>", "<titlex>nope</titlex><title>"));
+    expect(parseFeed(lookalike)[0]?.title).toBe("Title dQw4w9WgXcQ");
+  });
 });

@@ -62,6 +62,11 @@ export async function channelSecret(masterKey: string, channelId: string): Promi
   return hmacHex("SHA-256", masterKey, `websub:${channelId}`);
 }
 
+/** Per-channel key carried in the callback URL, so only the hub's requests are honoured. */
+export async function callbackKey(masterKey: string, channelId: string): Promise<string> {
+  return (await hmacHex("SHA-256", masterKey, `cb:${channelId}`)).slice(0, 32);
+}
+
 export interface SubscribeOptions {
   callbackUrl: string;
   channelId: string;

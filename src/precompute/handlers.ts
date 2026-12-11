@@ -19,8 +19,10 @@ import { firstAttemptAt, isTooOld, nextPollAt } from "./schedule.ts";
 import { googleEnabled } from "./types.ts";
 import type { PrecomputeDeps } from "./types.ts";
 import {
+  callbackKey,
   channelIdFromTopic,
   channelSecret,
+  constantTimeEqual,
   feedUrl,
   parseVerification,
   subscribe,
@@ -32,6 +34,7 @@ const MAX_FORM_CHARS = 410_000;
 const MAX_IMPORT_TEXT_CHARS = 400_000;
 const MAX_IMPORT_IDS = 2000;
 const MAX_PUSH_BYTES = 1024 * 1024;
+const MIN_LEASE_SECONDS = 3600;
 const STATE_TTL_MS = 10 * 60_000;
 const FETCH_TIMEOUT_MS = 10_000;
 
@@ -40,7 +43,9 @@ const SECURITY_HEADERS = {
   "cache-control": "no-store",
   "referrer-policy": "no-referrer",
   "x-content-type-options": "nosniff",
-  "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'",
+  "content-security-policy":
+    "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+  "x-frame-options": "DENY",
 };
 
 function html(body: string, status = 200): Response {
@@ -59,13 +64,47 @@ function errorPage(title: string, line: string, status: number): Response {
   return html(resultPage({ title, lines: [line] }), status);
 }
 
+/**
+ * Read a request body of at most maxBytes, or null when it is larger. Counts bytes as they
+ * stream in and cancels the stream past the cap, so an oversized chunked body is never buffered.
+ */
+async function readBody(req: Request, maxBytes: number): Promise<ArrayBuffer | null> {
+  const declared = Number(req.headers.get("content-length") ?? "0");
+  if (declared > maxBytes) return null;
+  if (!req.body) return new ArrayBuffer(0);
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.byteLength;
+  }
+  return out.buffer;
+}
+
 /** Read a form-encoded body, or null when it is larger than the cap. */
 async function readForm(req: Request): Promise<URLSearchParams | null> {
-  const declared = Number(req.headers.get("content-length") ?? "0");
-  if (declared > MAX_FORM_CHARS) return null;
-  const text = await req.text();
-  if (text.length > MAX_FORM_CHARS) return null;
-  return new URLSearchParams(text);
+  const body = await readBody(req, MAX_FORM_CHARS);
+  return body ? new URLSearchParams(new TextDecoder().decode(body)) : null;
+}
+
+/** True when the callback URL's `k` parameter is the key issued for this channel. */
+async function callbackKeyOk(deps: PrecomputeDeps, channelId: string, url: URL): Promise<boolean> {
+  const given = url.searchParams.get("k") ?? "";
+  const expected = await callbackKey(await deps.store.getMasterKey(), channelId);
+  return constantTimeEqual(expected, given);
 }
 
 async function inviteAccepted(deps: PrecomputeDeps, token: string | null): Promise<boolean> {
@@ -250,14 +289,18 @@ export async function handleWebSubVerify(
   deps: PrecomputeDeps,
 ): Promise<Response> {
   if (req.method !== "GET") return methodNotAllowed("GET");
-  const query = parseVerification(new URL(req.url));
-  if (!query || !validChannelId(channelId) || query.topic !== topicUrl(channelId)) {
+  const url = new URL(req.url);
+  if (!validChannelId(channelId) || !(await callbackKeyOk(deps, channelId, url))) {
     return notFound();
   }
+  const query = parseVerification(url);
+  if (!query || query.topic !== topicUrl(channelId)) return notFound();
   const known = await deps.store.hasChannel(channelId);
   if (query.mode === "subscribe") {
     if (!known) return notFound();
-    const lease = query.leaseSeconds ?? deps.cfg.hubLeaseSeconds;
+    // The hub's value is only a hint: keep it within [1 hour, the configured lease].
+    const maxLease = Math.max(MIN_LEASE_SECONDS, deps.cfg.hubLeaseSeconds);
+    const lease = Math.min(maxLease, Math.max(MIN_LEASE_SECONDS, query.leaseSeconds ?? maxLease));
     await deps.store.markHubVerified(channelId, deps.now() + lease * 1000);
   } else if (known) {
     return notFound();
@@ -289,9 +332,9 @@ export async function handleWebSubPush(
   const done = new Response(null, { status: 204 });
   try {
     if (!validChannelId(channelId)) return done;
-    if (Number(req.headers.get("content-length") ?? "0") > MAX_PUSH_BYTES) return done;
-    const body = await req.arrayBuffer();
-    if (body.byteLength > MAX_PUSH_BYTES) return done;
+    if (!(await callbackKeyOk(deps, channelId, new URL(req.url)))) return done;
+    const body = await readBody(req, MAX_PUSH_BYTES);
+    if (!body) return done;
     const secret = await channelSecret(await deps.store.getMasterKey(), channelId);
     if (!(await verifySignature(secret, body, req.headers.get("x-hub-signature")))) {
       deps.log({ event: "precompute.push.bad_signature" });
@@ -347,7 +390,7 @@ export async function tickPrecompute(
   const hubRequest = async (id: string, mode: "subscribe" | "unsubscribe") => {
     const secret = await channelSecret(await store.getMasterKey(), id);
     return subscribe(fetchFn, {
-      callbackUrl: `${cfg.origin}/websub/${id}`,
+      callbackUrl: `${cfg.origin}/websub/${id}?k=${await callbackKey(await store.getMasterKey(), id)}`,
       channelId: id,
       secret,
       leaseSeconds: cfg.hubLeaseSeconds,
