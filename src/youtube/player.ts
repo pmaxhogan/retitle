@@ -19,10 +19,37 @@ function num(v: unknown): number | null {
   return typeof n === "number" && Number.isFinite(n) ? n : null;
 }
 
+function baseLang(code: string): string {
+  return (code.split("-")[0] ?? code).toLowerCase();
+}
+
+/**
+ * The language of the audio the video was recorded in, when the video has several audio
+ * tracks. The original track's id ends in ".4" ("en-US.4"); auto-dubbed ones end in ".10".
+ * The streaming formats say the same in words, which is the fallback.
+ */
+function originalLanguage(body: Json, renderer: Json): string | null {
+  const audio = Array.isArray(renderer.audioTracks) ? renderer.audioTracks : [];
+  for (const item of audio) {
+    const id = str(asObject(item)?.audioTrackId);
+    if (id.endsWith(".4")) return baseLang(id.slice(0, -2));
+  }
+  const formats = asObject(body.streamingData)?.adaptiveFormats;
+  for (const item of Array.isArray(formats) ? formats : []) {
+    const track = asObject(asObject(item)?.audioTrack);
+    const id = str(track?.id);
+    if (!track || !id.includes(".") || track.isAutoDubbed === true) continue;
+    if (track.audioIsDefault === true || /\boriginal\b/i.test(str(track.displayName))) {
+      return baseLang(id.slice(0, id.lastIndexOf(".")));
+    }
+  }
+  return null;
+}
+
 function parseTracks(body: Json): CaptionTrack[] {
   const renderer = asObject(asObject(body.captions)?.playerCaptionsTracklistRenderer);
   const raw = renderer?.captionTracks;
-  if (!Array.isArray(raw)) return [];
+  if (!renderer || !Array.isArray(raw)) return [];
   const out: CaptionTrack[] = [];
   for (const item of raw) {
     const t = asObject(item);
@@ -31,6 +58,12 @@ function parseTracks(body: Json): CaptionTrack[] {
     if (!t || !baseUrl || !languageCode) continue;
     out.push({ baseUrl, languageCode, kind: t.kind === "asr" ? "asr" : "manual" });
   }
+  // A video with several audio tracks has captions for each dub, and one auto-generated track
+  // per dub. Only tracks in the language of the original audio are the video's own speech.
+  const original = originalLanguage(body, renderer);
+  if (original !== null) return out.filter((t) => baseLang(t.languageCode) === original);
+  // Several auto-generated tracks and no way to tell the original: trust none of them.
+  if (out.filter((t) => t.kind === "asr").length > 1) return out.filter((t) => t.kind !== "asr");
   return out;
 }
 

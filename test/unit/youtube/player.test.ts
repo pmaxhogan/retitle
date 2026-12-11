@@ -34,6 +34,67 @@ function sequence(...steps: Array<Response | Error>): {
   return { fn, calls };
 }
 
+describe("dubbed videos", () => {
+  const AUTO = "AAAAAAAAAAA";
+  interface Dubbed {
+    captions: {
+      playerCaptionsTracklistRenderer: {
+        captionTracks: Array<{ languageCode: string; baseUrl?: string }>;
+        audioTracks?: Array<{ audioTrackId?: string }>;
+      };
+    };
+    streamingData?: unknown;
+  }
+  const dubbed = (): Dubbed => JSON.parse(fixture("player-auto-dubbed.json")) as Dubbed;
+  const asrLanguages = async (body: object): Promise<string[]> => {
+    const r = await fetchPlayer(AUTO, sequence(json(body)).fn);
+    if (r.kind !== "ok") throw new Error(`expected ok, got ${r.kind}`);
+    return r.info.captionTracks.filter((t) => t.kind === "asr").map((t) => t.languageCode);
+  };
+
+  it("keeps only the auto-generated track of the original audio", async () => {
+    expect(await asrLanguages(dubbed())).toEqual(["en"]);
+  });
+
+  it("falls back to the streaming formats when the audio track ids do not say", async () => {
+    const body = dubbed();
+    for (const a of body.captions.playerCaptionsTracklistRenderer.audioTracks ?? []) {
+      delete a.audioTrackId;
+    }
+    expect(await asrLanguages(body)).toEqual(["en"]);
+  });
+
+  it("trusts no auto-generated track when the original cannot be told apart", async () => {
+    const body = dubbed();
+    delete body.captions.playerCaptionsTracklistRenderer.audioTracks;
+    delete body.streamingData;
+    expect(await asrLanguages(body)).toEqual([]);
+  });
+
+  it("drops creator-made tracks in other languages when the original is known", async () => {
+    const body = dubbed();
+    body.captions.playerCaptionsTracklistRenderer.captionTracks.push(
+      { languageCode: "ar", baseUrl: "https://www.youtube.com/api/timedtext?lang=ar" },
+      { languageCode: "en-GB", baseUrl: "https://www.youtube.com/api/timedtext?lang=en-GB" },
+    );
+    const r = await fetchPlayer(AUTO, sequence(json(body)).fn);
+    if (r.kind !== "ok") throw new Error(`expected ok, got ${r.kind}`);
+    expect(r.info.captionTracks.map((t) => `${t.kind}:${t.languageCode}`)).toEqual([
+      "asr:en",
+      "manual:en-GB",
+    ]);
+  });
+
+  it("drops every auto-generated track when none is in the original language", async () => {
+    const body = dubbed();
+    const r = body.captions.playerCaptionsTracklistRenderer;
+    r.captionTracks = r.captionTracks.filter(
+      (t: { languageCode: string }) => t.languageCode !== "en",
+    );
+    expect(await asrLanguages(body)).toEqual([]);
+  });
+});
+
 describe("fetchPlayer", () => {
   it("parses a playable video from the IOS client", async () => {
     const { fn, calls } = sequence(json(fixture("player-asr-and-manual.json")));
@@ -176,7 +237,8 @@ describe("fetchPlayer", () => {
     expect(none.kind === "ok" && none.info.captionTracks).toEqual([]);
 
     const many = await fetchPlayer(ID, sequence(json(fixture("player-many-tracks-18min.json"))).fn);
-    expect(many.kind === "ok" && many.info.captionTracks.length).toBe(6);
+    // Original audio is English; the fixture only carries captions in other languages.
+    expect(many.kind === "ok" && many.info.captionTracks.length).toBe(0);
   });
 
   it("reads musicVideoType, null isCrawlable and a missing view count", async () => {
