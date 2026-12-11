@@ -24,9 +24,15 @@ Deploys happen on push to main through Workers Builds. Never run `wrangler deplo
 - `src/llm/` - prompt, providers (Workers AI, Anthropic), validation of model output
 - `src/pipeline.ts` - one video in, one outcome out: DeArrow check, eligibility, transcript, model
 - `src/dearrow.ts` - "does a community title exist" by hash prefix
-- `src/store/` - the SQLite Durable Object: titles, tokens, limits, breaker, queue
-- `src/api/` - HTTP handlers: `/v1`, `/admin`, access checks
-- `src/precompute/` - WebSub, feeds, channel import, scheduling
+- `src/store/` - the SQLite Durable Object: titles, tokens, limits, breaker, the wanted queue,
+  channels, sealed Google tokens. `schema.ts` holds numbered migrations: add a step, never
+  edit one that has shipped
+- `src/api/` - HTTP handlers: `/v1` (look up, generate, supply, wanted), `/admin`, access
+  checks, `tick.ts` (the every-minute cron), `precompute.ts` (store and env adapter)
+- `src/precompute/` - WebSub, feeds, channel import, Google sign-in, the `/connect` pages.
+  Pure handlers over an interface; the Store implements it
+- `fetcher/` - a small container for a home connection: leases wanted videos, reads YouTube
+  signed out and supplies the transcript. Shares `src/youtube/` with the Worker
 - `test/unit/` - Node tests for pure modules; `test/integration/` - Worker and Store in workerd
 - `test/fixtures/` - trimmed real responses; no test touches the network
 
@@ -38,6 +44,14 @@ Deploys happen on push to main through Workers Builds. Never run `wrangler deplo
 - Unlisted, private, live and upcoming videos are refused; a bot check from YouTube opens
   the breaker and is never cached as a per-video result.
 - Bump `PROMPT_VERSION` in `src/llm/index.ts` when the prompt or the validator changes.
+- A bot check is never worked around: no cookies, tokens, visitor data or other addresses.
+  The server answers `need` and a trusted client supplies the transcript instead.
+- Supplied details are trusted only from a supplier or fetcher token, must carry
+  `isCrawlable`, and are used only for a video the server is waiting for.
+- Nothing may link a channel or a video to a person: no user id on a channel row, coarse
+  timestamps, and the Google token row holds only the sealed token.
+- `src/youtube/` runs in both the Worker and plain Node (the fetcher). Keep it free of
+  Worker-only APIs.
 
 <!-- stack:begin (managed by the stack plugin; edit via /stack:remember or by hand, keep the markers) -->
 
