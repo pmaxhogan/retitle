@@ -564,6 +564,16 @@ describe("token roles", () => {
     expect(html).toContain('"PATCH"');
   });
 
+  it("builds the token box only when a token is asked for", async () => {
+    const h = harness();
+    const html = await (await call(h.deps, get("/admin"))).res.text();
+    // A password field in the page from the start makes a password manager fill the saved
+    // user name into the nearest text field, which is the Videos search box.
+    expect(html).not.toMatch(/<input[^>]*type="password"/);
+    expect(html).toContain('<form id="auth" class="msg" hidden autocomplete="off"></form>');
+    expect(html).toContain("askToken();");
+  });
+
   it("changes an existing token's role, and the new role applies at once", async () => {
     const h = harness();
     const made = await body(

@@ -98,10 +98,7 @@ details > summary { cursor: pointer; margin: .5rem 0; }
   <span>Session expired. Reload the page to sign in again.</span>
   <button id="reload" type="button">Reload</button>
 </div>
-<p id="auth" class="msg" hidden>
-  <label>Admin token <input id="token" type="password" autocomplete="off"></label>
-  <button id="save" type="button">Use</button>
-</p>
+<form id="auth" class="msg" hidden autocomplete="off"></form>
 <p id="msg" class="msg" role="status"></p>
 <main>
   <section id="view-overview" hidden></section>
@@ -286,6 +283,26 @@ function expire() {
   return e;
 }
 
+/*
+ * The token box is built only when the server asks for a token. A password field that is in
+ * the page from the start makes a browser's password manager fill a saved user name into the
+ * nearest text field, which was the Videos search box: the next Refresh then searched for it.
+ */
+function askToken() {
+  const box = $("auth");
+  if (!box.firstChild) {
+    const input = h("input", { id: "token", type: "password", autocomplete: "off" });
+    box.append(h("label", null, "Admin token ", input), " ", h("button", { id: "save", type: "submit" }, "Use"));
+    box.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      sessionStorage.setItem("retitle-admin", input.value);
+      box.hidden = true;
+      route();
+    });
+  }
+  box.hidden = false;
+}
+
 async function api(path, method, body) {
   const headers = { "content-type": "application/json" };
   if (stored()) headers.authorization = "Bearer " + stored();
@@ -309,7 +326,7 @@ async function api(path, method, body) {
     throw expire();
   }
   if (res.status === 401) {
-    $("auth").hidden = false;
+    askToken();
     const err = new Error("unauthorized: enter the admin token");
     err.status = 401;
     throw err;
@@ -1169,12 +1186,6 @@ async function loadTokens(r, seq) {
 
 /* ---------- start ---------- */
 
-$("save").addEventListener("click", () => {
-  sessionStorage.setItem("retitle-admin", $("token").value);
-  $("auth").hidden = true;
-  route();
-});
-$("token").addEventListener("keydown", (ev) => { if (ev.key === "Enter") $("save").click(); });
 $("reload").addEventListener("click", () => location.reload());
 $("refresh").addEventListener("click", () => {
   const r = parseHash();
