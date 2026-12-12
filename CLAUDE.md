@@ -43,6 +43,10 @@ Deploys happen on push to main through Workers Builds. Never run `wrangler deplo
 - A video id must never appear in a log line, or in a row next to a token or an address.
 - Unlisted, private, live and upcoming videos are refused; a bot check from YouTube opens
   the breaker and is never cached as a per-video result.
+- Shorts never get a title. A video of 185 seconds or less is a Short when its largest
+  stream is square or taller; when the shape is unknown it is refused too (`shape_unknown`),
+  never guessed. A phone's short video without `isShort` is kept for an hour only and
+  stays queued, so the fetcher, which reads the shape, settles it.
 - `src/llm/prices.ts` holds list prices for the admin page's estimate only. Look a price up
   on the provider's page and update `PRICES_AS_OF` with it; never fill one in from memory.
 - Bump `PROMPT_VERSION` in `src/llm/index.ts` when the prompt or the validator changes.

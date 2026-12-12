@@ -9,6 +9,8 @@ export interface FeedEntry {
   published: number | null;
   updated: number | null;
   title: string | null;
+  /** The entry links to the video's Shorts page. */
+  isShort: boolean;
 }
 
 const MAX_ENTRIES = 50;
@@ -69,6 +71,21 @@ function parseTime(value: string | null): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
+/**
+ * Whether the entry carries a link to the video's Shorts page, which is how the channel feed
+ * and the push body mark a Short. Plain indexOf, so the cost stays linear.
+ */
+function linksToShorts(block: string, videoId: string): boolean {
+  let at = block.indexOf("<link");
+  while (at !== -1) {
+    const end = block.indexOf(">", at);
+    if (end === -1) return false;
+    if (block.slice(at, end).includes(`/shorts/${videoId}`)) return true;
+    at = block.indexOf("<link", end);
+  }
+  return false;
+}
+
 export function parseFeed(xml: string): FeedEntry[] {
   if (typeof xml !== "string" || xml.length > MAX_INPUT_CHARS) return [];
   const entries: FeedEntry[] = [];
@@ -90,6 +107,7 @@ export function parseFeed(xml: string): FeedEntry[] {
         published: parseTime(tagText(block, "published")),
         updated: parseTime(tagText(block, "updated")),
         title: title === null ? null : title.trim(),
+        isShort: linksToShorts(block, videoId),
       });
     }
   } catch {

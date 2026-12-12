@@ -317,6 +317,8 @@ function newEntries(entries: FeedEntry[], channelId: string | null, now: number)
   const items: { videoId: string; notBefore: number }[] = [];
   for (const e of entries) {
     if (channelId !== null && e.channelId !== channelId) continue;
+    // Shorts never get a title, so one is not worth a place in the queue.
+    if (e.isShort) continue;
     if (isTooOld(e.published, now) || seen.has(e.videoId)) continue;
     seen.add(e.videoId);
     items.push({ videoId: e.videoId, notBefore: firstAttemptAt(e.published, now) });

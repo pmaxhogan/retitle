@@ -39,7 +39,31 @@ describe("parseFeed", () => {
         published: Date.UTC(2015, 2, 6, 21, 40, 57),
         updated: Date.UTC(2015, 2, 9, 19, 5, 24, 552),
         title: "Title dQw4w9WgXcQ",
+        isShort: false,
       },
+    ]);
+  });
+
+  it("marks an entry that links to the video's Shorts page", () => {
+    const short = entry("aaaaaaaaaaa").replace(
+      "http://www.youtube.com/watch?v=aaaaaaaaaaa",
+      "https://www.youtube.com/shorts/aaaaaaaaaaa",
+    );
+    // A link to some other Short, or a link element that never closes, marks nothing.
+    const other = entry(
+      "bbbbbbbbbbb",
+      '<link rel="related" href="https://www.youtube.com/shorts/ccccccccccc"/>',
+    );
+    const open = entry(
+      "ddddddddddd",
+      '<link rel="x" href="https://www.youtube.com/shorts/ddddddddddd"',
+    );
+    const out = parseFeed(feed(short, other, entry("ccccccccccc"), open));
+    expect(out.map((e) => [e.videoId, e.isShort])).toEqual([
+      ["aaaaaaaaaaa", true],
+      ["bbbbbbbbbbb", false],
+      ["ccccccccccc", false],
+      ["ddddddddddd", false],
     ]);
   });
 

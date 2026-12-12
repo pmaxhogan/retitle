@@ -113,7 +113,10 @@ export async function generate(c: Ctx): Promise<Response> {
   const caller =
     "role" in begin
       ? // A supplier's word that a video is gone is only a hint; a fetcher's is final.
-        { unconfirmed: supplied?.unavailable === true && begin.role === "supplier" }
+        {
+          unconfirmed: supplied?.unavailable === true && begin.role === "supplier",
+          supplier: begin.role === "supplier",
+        }
       : { canSupply: begin.canSupply };
   const run = settle(
     c.env,

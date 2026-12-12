@@ -16,7 +16,13 @@ export async function settle(
   videoId: string,
   source: TitleSource,
   run: (pipeline: PipelineDeps) => Promise<PipelineOutcome>,
-  caller: { canSupply?: boolean; unconfirmed?: boolean; origin?: WantedOrigin } = {},
+  caller: {
+    canSupply?: boolean;
+    unconfirmed?: boolean;
+    /** The supply came from a supplier (a phone), not from a fetcher. */
+    supplier?: boolean;
+    origin?: WantedOrigin;
+  } = {},
 ): Promise<FinishResult> {
   const fetchFn = resolveFetch(deps);
   let outcome: PipelineOutcome;
@@ -36,6 +42,13 @@ export async function settle(
   } catch (error) {
     outcome = { kind: "error", message: error instanceof Error ? error.message : String(error) };
   }
+  // A phone that did not say whether a short video is a Short settles nothing: the video is
+  // kept for an hour and stays queued, so that a fetcher, which sees the shape, decides.
+  const shapeUnknown =
+    caller.supplier === true &&
+    outcome.kind === "none" &&
+    outcome.reason === "ineligible" &&
+    outcome.detail === "shape_unknown";
   return getStore(env).finish({
     videoId,
     outcome,
@@ -44,7 +57,7 @@ export async function settle(
     source,
     wantedMax: parseIntVar(env.WANTED_MAX, 5000),
     canSupply: caller.canSupply === true,
-    unconfirmed: caller.unconfirmed === true,
+    unconfirmed: caller.unconfirmed === true || shapeUnknown,
     playerOk: probe.playerOk,
     origin: caller.origin,
     run: trace.run,

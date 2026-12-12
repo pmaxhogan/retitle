@@ -46,6 +46,7 @@ describe("parseSupply: accepted shapes", () => {
         isPrivate: false,
         isCrawlable: true,
         musicVideoType: null,
+        isShort: null,
       },
       track: { languageCode: "en", kind: "asr" },
       segments: [
@@ -53,6 +54,15 @@ describe("parseSupply: accepted shapes", () => {
         { tMs: 1520, text: "it's sloppily written" },
       ],
     });
+  });
+
+  it.each([true, false, null])("keeps isShort %s as the supplier sent it", (isShort) => {
+    const out = parseSupply(supply({ video: video({ isShort }) }));
+    expect(out).toMatchObject({ video: { isShort } });
+  });
+
+  it.each(["yes", 1, {}])("refuses an isShort of %j", (isShort) => {
+    expect(parseSupply(supply({ video: video({ isShort }) }))).toBeNull();
   });
 
   it("accepts an unavailable video", () => {

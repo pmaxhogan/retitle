@@ -37,6 +37,11 @@ export interface VideoInfo {
   isCrawlable: boolean | null;
   /** Set for music uploads (e.g. "MUSIC_VIDEO_TYPE_OMV"), else null. */
   musicVideoType: string | null;
+  /**
+   * A Short: at most three minutes long and square or taller. null when the video is short
+   * enough to be one and its shape is not known.
+   */
+  isShort: boolean | null;
   captionTracks: CaptionTrack[];
 }
 
@@ -55,6 +60,9 @@ export type IneligibleReason =
   | "upcoming"
   | "music"
   | "too_short"
+  | "shorts"
+  /** Short enough to be a Short, and nothing said whether it is upright. */
+  | "shape_unknown"
   | "low_views"
   | "unavailable";
 
@@ -249,6 +257,8 @@ export interface SuppliedVideo {
   /** Required: copied faithfully from the response, which a client skips the video without. */
   isCrawlable: boolean;
   musicVideoType: string | null;
+  /** Whether the video is a Short, when the supplier can tell; null when it did not say. */
+  isShort: boolean | null;
 }
 
 /** What a supplier sends in place of the server's own YouTube requests. */

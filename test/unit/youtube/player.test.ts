@@ -256,6 +256,60 @@ describe("fetchPlayer", () => {
     });
   });
 
+  describe("isShort", () => {
+    const read = async (lengthSeconds: number, streamingData?: object) => {
+      const { fn } = sequence(
+        json({
+          playabilityStatus: { status: "OK" },
+          videoDetails: { videoId: ID, lengthSeconds: String(lengthSeconds) },
+          ...(streamingData ? { streamingData } : {}),
+        }),
+      );
+      const r = await fetchPlayer(ID, fn);
+      return r.kind === "ok" ? r.info.isShort : "not ok";
+    };
+    const audio = { mimeType: "audio/mp4", bitrate: 130000 };
+
+    it("is true for a short video whose largest stream is upright or square", async () => {
+      const upright = {
+        adaptiveFormats: [audio, { width: 608, height: 1080 }, { width: 2160, height: 3840 }],
+      };
+      expect(await read(64, upright)).toBe(true);
+      expect(await read(64, { adaptiveFormats: [{ width: 1080, height: 1080 }] })).toBe(true);
+    });
+
+    it("is false for a short video whose largest stream is wide", async () => {
+      const wide = {
+        adaptiveFormats: [
+          { width: 144, height: 256 },
+          { width: 3840, height: 2160 },
+        ],
+        aspectRatio: 0.5,
+      };
+      expect(await read(64, wide)).toBe(false);
+    });
+
+    it("reads the muxed formats too", async () => {
+      expect(await read(64, { formats: [{ width: 360, height: 640 }] })).toBe(true);
+    });
+
+    it("falls back to the stated aspect ratio when no stream has a size", async () => {
+      const sizeless = [audio, { width: 0, height: 1080 }, { width: "1080", height: null }, 7];
+      expect(await read(64, { adaptiveFormats: sizeless, aspectRatio: 0.5625 })).toBe(true);
+      expect(await read(64, { adaptiveFormats: "x", aspectRatio: 1.7777 })).toBe(false);
+    });
+
+    it("is unknown for a short video when the answer says nothing about its shape", async () => {
+      expect(await read(64)).toBeNull();
+      expect(await read(64, { adaptiveFormats: [audio], aspectRatio: 0 })).toBeNull();
+    });
+
+    it("is false for a longer video, upright or not", async () => {
+      expect(await read(600)).toBe(false);
+      expect(await read(600, { adaptiveFormats: [{ width: 1080, height: 1920 }] })).toBe(false);
+    });
+  });
+
   it("skips malformed caption tracks and non-string keywords", async () => {
     const { fn } = sequence(
       json({

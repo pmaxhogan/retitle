@@ -1,3 +1,4 @@
+import { shortState } from "./youtube/eligibility.ts";
 import { communityTitleState, type CommunityState } from "./dearrow.ts";
 import type {
   CaptionTrack,
@@ -192,6 +193,8 @@ function infoFromSupply(videoId: string, video: SuppliedVideo, track: SupplyTrac
     isPrivate: video.isPrivate,
     isCrawlable: video.isCrawlable,
     musicVideoType: video.musicVideoType,
+    // A supplier that did not say leaves a short video's shape unknown; a long one is no Short.
+    isShort: video.isShort ?? shortState(video.lengthSeconds, null),
     // The supplier read the track itself; there is no URL for the server to fetch.
     captionTracks: track === null ? [] : [{ baseUrl: "", ...track }],
   };

@@ -176,6 +176,7 @@ describe("buildSupply", () => {
     isPrivate: false,
     isCrawlable: true as boolean | null,
     musicVideoType: null,
+    isShort: false as boolean | null,
     captionTracks: [],
   };
   const ok = (over: Partial<typeof info> = {}): PlayerResult => ({
@@ -206,6 +207,16 @@ describe("buildSupply", () => {
       [0, "a"],
       [1500, "b"],
     ]);
+  });
+  it("sends isShort when the player answer settled it, and leaves it out otherwise", () => {
+    const v = (over: Partial<typeof info>) =>
+      buildSupply("MMzDZi_nZFo", ok(over) as never, null, []).supply.video as Record<
+        string,
+        unknown
+      >;
+    expect(v({ isShort: true }).isShort).toBe(true);
+    expect(v({ isShort: false }).isShort).toBe(false);
+    expect(v({ isShort: null })).not.toHaveProperty("isShort");
   });
   it("copies musicVideoType, string or null", () => {
     const v = (over: Partial<typeof info>) =>
@@ -356,6 +367,19 @@ describe("processVideo", () => {
     const r = await processVideo(cfg, env.deps, "4pNhtYrmY68");
     expect(r).toEqual({ outcome: "no_captions", playerOk: true });
     expect(env.posted()[0]?.supply).toMatchObject({ track: null, segments: [] });
+    expect(env.calls.some((c) => c.url.includes("timedtext"))).toBe(false);
+  });
+  it("reports a Short without reading its captions", async () => {
+    const short = JSON.parse(fixture("player-asr-only-short.json")) as Record<string, unknown>;
+    short["streamingData"] = { adaptiveFormats: [{ width: 1080, height: 1920 }] };
+    const env = makeEnv({ player: () => json(short), titles: okTitles });
+    const r = await processVideo(cfg, env.deps, id);
+    expect(r).toEqual({ outcome: "short", playerOk: true });
+    expect(env.posted()[0]?.supply).toMatchObject({
+      video: { isShort: true },
+      track: null,
+      segments: [],
+    });
     expect(env.calls.some((c) => c.url.includes("timedtext"))).toBe(false);
   });
   it("supplies unavailable for a refused video", async () => {

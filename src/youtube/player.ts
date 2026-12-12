@@ -1,5 +1,6 @@
 import type { CaptionTrack, FetchFn, PlayerResult, VideoInfo } from "../types.ts";
 import { PLAYER_CLIENTS, PLAYER_URL, REQUEST_TIMEOUT_MS, type PlayerClient } from "./clients.ts";
+import { shortState } from "./eligibility.ts";
 
 const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const BOT_RE = /not a bot/i;
@@ -67,16 +68,38 @@ function parseTracks(body: Json): CaptionTrack[] {
   return out;
 }
 
+/**
+ * Whether the picture is square or taller, read from the largest video stream, else from the
+ * aspect ratio the answer states. null when the answer carries neither.
+ */
+function squareOrTaller(body: Json): boolean | null {
+  const streaming = asObject(body.streamingData);
+  let best: { width: number; height: number } | null = null;
+  for (const list of [streaming?.adaptiveFormats, streaming?.formats]) {
+    for (const item of Array.isArray(list) ? list : []) {
+      const format = asObject(item);
+      const width = num(format?.width);
+      const height = num(format?.height);
+      if (width === null || height === null || width <= 0 || height <= 0) continue;
+      if (best === null || width * height > best.width * best.height) best = { width, height };
+    }
+  }
+  if (best !== null) return best.height >= best.width;
+  const ratio = num(streaming?.aspectRatio);
+  return ratio === null || ratio <= 0 ? null : ratio <= 1;
+}
+
 function parseInfo(body: Json, details: Json, forceUpcoming: boolean): VideoInfo {
   const keywords = Array.isArray(details.keywords)
     ? details.keywords.filter((k): k is string => typeof k === "string")
     : [];
+  const lengthSeconds = num(details.lengthSeconds) ?? 0;
   return {
     videoId: str(details.videoId),
     title: str(details.title),
     author: str(details.author),
     channelId: str(details.channelId),
-    lengthSeconds: num(details.lengthSeconds) ?? 0,
+    lengthSeconds,
     viewCount: num(details.viewCount),
     keywords,
     shortDescription: str(details.shortDescription),
@@ -86,6 +109,7 @@ function parseInfo(body: Json, details: Json, forceUpcoming: boolean): VideoInfo
     isPrivate: details.isPrivate === true,
     isCrawlable: typeof details.isCrawlable === "boolean" ? details.isCrawlable : null,
     musicVideoType: str(details.musicVideoType) || null,
+    isShort: shortState(lengthSeconds, squareOrTaller(body)),
     captionTracks: parseTracks(body),
   };
 }

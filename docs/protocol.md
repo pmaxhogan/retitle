@@ -79,7 +79,8 @@ still does everything else: the DeArrow check, the eligibility rules, the model,
       "isUpcoming": false,
       "isPrivate": false,
       "isCrawlable": true,
-      "musicVideoType": null
+      "musicVideoType": null,
+      "isShort": false
     },
     "track": { "languageCode": "en", "kind": "asr" },
     "segments": [
@@ -95,6 +96,15 @@ still does everything else: the DeArrow check, the eligibility rules, the model,
   `isCrawlable` is required and must be copied faithfully: when the response has no such
   field, do not supply the video at all. `viewCount` may be `null`. `musicVideoType` is
   the string the response carries for music uploads, else `null` or left out.
+- `isShort` is optional and is not a `videoDetails` field: it says whether the video is a
+  Short, which the server never titles. It only matters for a video of 185 seconds or less.
+  Work it out from the player response's `streamingData`: take the largest video stream
+  that has a `width` and a `height` (in `adaptiveFormats`, and `formats` when present);
+  the video is a Short when that stream is square or taller. With no such stream, use
+  `streamingData.aspectRatio` (1 or less is a Short). When neither is there, leave
+  `isShort` out. The server does not guess: a video of 185 seconds or less without
+  `isShort` gets no title.
+- A Short needs no captions: send `"isShort": true` with `"track": null, "segments": []`.
 - `track` describes the caption track the segments came from: `kind` is `asr` for
   automatic captions, `manual` otherwise. Prefer the video's own language over a
   translation, and a manual track over an automatic one.
@@ -116,7 +126,9 @@ The answer is the same as in step 2. Supplying needs a token with the `supplier`
 The server uses a supply only for a video it is waiting for (it answered `need` for it, or
 listed it in `/v1/wanted`). For any other video the `supply` object is ignored and the
 request is handled as a plain generate request. An `unavailable` report from a `supplier`
-is kept for an hour only, and the server still asks a fetcher to confirm it.
+is kept for an hour only, and the server still asks a fetcher to confirm it. The same goes
+for a `supplier`'s video of 185 seconds or less that came without `isShort`: no title for
+an hour, and the video stays on the list for a fetcher, which can see its shape.
 
 ## 4. Fetchers: `GET /v1/wanted?limit=n`
 

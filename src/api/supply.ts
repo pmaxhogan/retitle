@@ -68,6 +68,9 @@ function parseVideo(raw: unknown): SuppliedVideo | null {
   const musicRaw = raw["musicVideoType"] ?? null;
   const music = musicRaw === null ? null : text(musicRaw, MAX_MUSIC_TYPE);
   if (typeof crawlable !== "boolean" || (musicRaw !== null && music === null)) return null;
+  // Optional: a client that cannot tell leaves it out, and the server then decides by length.
+  const short = raw["isShort"] ?? null;
+  if (short !== null && typeof short !== "boolean") return null;
   if (
     isLive === undefined ||
     isLiveContent === undefined ||
@@ -91,6 +94,7 @@ function parseVideo(raw: unknown): SuppliedVideo | null {
     isPrivate,
     isCrawlable: crawlable,
     musicVideoType: music,
+    isShort: short,
   };
 }
 

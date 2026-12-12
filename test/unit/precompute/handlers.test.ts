@@ -475,6 +475,17 @@ describe("handleWebSubPush", () => {
     expect(store.queued.map((q) => q.videoId)).toEqual(["freshfresh1"]);
   });
 
+  it("queues nothing for a Short", async () => {
+    const { deps, store } = makeDeps();
+    store.channels.add(CH);
+    const short = atomEntry("shortshort1", CH, NOW).replace(
+      "<published>",
+      '<link rel="alternate" href="https://www.youtube.com/shorts/shortshort1"/><published>',
+    );
+    await push(deps, atomFeed(short, atomEntry("freshfresh1", CH, NOW)), "good");
+    expect(store.queued.map((q) => q.videoId)).toEqual(["freshfresh1"]);
+  });
+
   it("answers 204 and does nothing for a bad, missing or wrong-algorithm signature", async () => {
     const { deps, store } = makeDeps();
     store.channels.add(CH);

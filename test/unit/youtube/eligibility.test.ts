@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { CaptionTrack, VideoInfo } from "../../../src/types.ts";
+import { SHORTS_MAX_SECONDS, shortState } from "../../../src/youtube/eligibility.ts";
 import { checkEligibility, pickTrack } from "../../../src/youtube/index.ts";
 
 const base: VideoInfo = {
@@ -18,6 +19,7 @@ const base: VideoInfo = {
   isPrivate: false,
   isCrawlable: true,
   musicVideoType: null,
+  isShort: false,
   captionTracks: [],
 };
 const DAY = 86400;
@@ -35,6 +37,8 @@ describe("checkEligibility", () => {
     [{ isLive: true }, "live", 3600],
     [{ musicVideoType: "MUSIC_VIDEO_TYPE_OMV" }, "music", 30 * DAY],
     [{ lengthSeconds: 19 }, "too_short", 30 * DAY],
+    [{ isShort: true }, "shorts", 30 * DAY],
+    [{ isShort: null }, "shape_unknown", DAY],
     [{ viewCount: 99 }, "low_views", 6 * 3600],
   ] as const)("flags %j as %s", (patch, reason, retryAfterSec) => {
     expect(checkEligibility({ ...base, ...patch }, { minViews: 100 })).toEqual({
@@ -62,6 +66,7 @@ describe("checkEligibility", () => {
       isLive: true,
       musicVideoType: "x",
       lengthSeconds: 1,
+      isShort: true,
       viewCount: 0,
     };
     const reasons: string[] = [];
@@ -73,13 +78,41 @@ describe("checkEligibility", () => {
       { isLive: false },
       { musicVideoType: null },
       { lengthSeconds: 100 },
+      { isShort: null },
+      { isShort: false },
     ]) {
       const r = checkEligibility(info, { minViews: 10 });
       if (!r.eligible) reasons.push(r.reason);
       info = { ...info, ...clear };
     }
-    expect(reasons).toEqual(["private", "unlisted", "upcoming", "live", "music", "too_short"]);
+    expect(reasons).toEqual([
+      "private",
+      "unlisted",
+      "upcoming",
+      "live",
+      "music",
+      "too_short",
+      "shorts",
+      "shape_unknown",
+    ]);
     expect(checkEligibility(info, { minViews: 10 })).toMatchObject({ reason: "low_views" });
+  });
+});
+
+describe("shortState", () => {
+  it("is the shape for a video short enough to be a Short", () => {
+    expect(shortState(60, true)).toBe(true);
+    expect(shortState(60, false)).toBe(false);
+    expect(shortState(SHORTS_MAX_SECONDS, true)).toBe(true);
+  });
+
+  it("is unknown for a short video whose shape nobody reported", () => {
+    expect(shortState(60, null)).toBeNull();
+  });
+
+  it("is false for a longer video whatever its shape", () => {
+    expect(shortState(SHORTS_MAX_SECONDS + 1, true)).toBe(false);
+    expect(shortState(600, null)).toBe(false);
   });
 });
 

@@ -35,6 +35,7 @@ export function videoInfo(overrides: Partial<VideoInfo> = {}): VideoInfo {
     isPrivate: false,
     isCrawlable: true,
     musicVideoType: null,
+    isShort: false,
     captionTracks: [TRACK],
     ...overrides,
   };

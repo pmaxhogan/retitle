@@ -21,6 +21,8 @@ a community title.
    - checks DeArrow itself, by hash prefix, and stops if a community title exists;
    - fetches the video's details and stops unless the video is public (not private, not
      unlisted, not a running or upcoming live stream);
+   - stops for a Short (three minutes or less and square or taller): Shorts never get a
+     title, and neither does a video that short whose shape could not be read;
    - downloads the caption track (the creator's captions, or YouTube's automatic ones);
    - asks the model for a title, validates the answer (sentence case, no shouting, no bait,
      no emoji) and stores it.

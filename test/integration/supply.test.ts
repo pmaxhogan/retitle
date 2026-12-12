@@ -216,6 +216,77 @@ describe("supplying a transcript", () => {
     expect((await store().stats(NOW)).wanted.feed).toBe(2);
   });
 
+  describe("Shorts", () => {
+    const real = () => harness({ youtube: { ...fakeYouTube(), checkEligibility } });
+    const short = (over: Record<string, unknown> = {}) =>
+      supply({ video: video({ lengthSeconds: 60, ...over }) });
+
+    it("keeps a phone's short video of unknown shape for an hour and leaves it queued", async () => {
+      const h = real();
+      const phone = await newToken();
+      const first = await call(h.deps, post(ID, phone.token, short()));
+      expect(await body(first.res)).toEqual({
+        status: "none",
+        reason: "ineligible",
+        retryAfter: NOW + 3600,
+      });
+      expect(h.llm.requests).toHaveLength(0);
+      expect((await store().stats(NOW)).wanted.feed).toBe(3);
+      // The fetcher sees the shape: a Short is refused for good and leaves the queue.
+      const fetcher = await newToken("home", "fetcher");
+      const settled = await call(
+        h.deps,
+        post(ID, fetcher.token, supply({ video: video({ lengthSeconds: 60, isShort: true }) })),
+      );
+      expect(await body(settled.res)).toEqual({
+        status: "none",
+        reason: "ineligible",
+        retryAfter: NOW + 30 * 86400,
+      });
+      expect(h.llm.requests).toHaveLength(0);
+      expect((await store().stats(NOW)).wanted.feed).toBe(2);
+    });
+
+    it("titles a short video the fetcher saw to be wide", async () => {
+      const h = real();
+      const fetcher = await newToken("home", "fetcher");
+      const { res } = await call(h.deps, post(ID, fetcher.token, short({ isShort: false })));
+      expect(await body(res)).toMatchObject({ status: "ok", title: "A Fine Title" });
+      expect(h.llm.requests).toHaveLength(1);
+    });
+
+    it("takes a fetcher's short video of unknown shape as refused for a day", async () => {
+      const h = real();
+      const fetcher = await newToken("home", "fetcher");
+      const { res } = await call(h.deps, post(ID, fetcher.token, short()));
+      expect(await body(res)).toEqual({
+        status: "none",
+        reason: "ineligible",
+        retryAfter: NOW + 86400,
+      });
+      expect((await store().stats(NOW)).wanted.feed).toBe(2);
+    });
+
+    it("takes a phone's word that a video is a Short", async () => {
+      const h = real();
+      const phone = await newToken();
+      const { res } = await call(h.deps, post(ID, phone.token, short({ isShort: true })));
+      expect(await body(res)).toEqual({
+        status: "none",
+        reason: "ineligible",
+        retryAfter: NOW + 30 * 86400,
+      });
+      expect((await store().stats(NOW)).wanted.feed).toBe(2);
+    });
+
+    it("titles a longer video whether or not the supplier named its shape", async () => {
+      const h = real();
+      const phone = await newToken();
+      const { res } = await call(h.deps, post(ID, phone.token));
+      expect(await body(res)).toMatchObject({ status: "ok" });
+    });
+  });
+
   it("maps no captions and an ineligible video, including isCrawlable false", async () => {
     const t = await newToken();
     const none = harness({ youtube: fakeYouTube({ track: null }) });

@@ -314,7 +314,8 @@ export class Store extends DurableObject<Env> {
       return { status: "need", retryAfter: now + needRetry(duration) };
     }
 
-    // A supplier's "gone" keeps the video queued so a fetcher or the server confirms it.
+    // A supplier's "gone" or "shape unknown" keeps the video queued so a fetcher or the server
+    // confirms it.
     const unconfirmed =
       args.unconfirmed === true && outcome.kind === "none" && outcome.reason === "ineligible";
     // A fresh upload often gets its captions later: precompute rows wait for them.

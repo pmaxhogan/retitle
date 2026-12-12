@@ -48,6 +48,8 @@ export type Outcome =
   | "supplied"
   | "unavailable"
   | "no_captions"
+  /** A Short: reported without reading its captions, which the server would not use. */
+  | "short"
   | "bot_check"
   | "error"
   | "unauthorized"
@@ -266,6 +268,8 @@ export function buildSupply(
   };
   // Copied faithfully; absent when the response had none (the server then treats it as not public).
   if (info.isCrawlable !== null) video.isCrawlable = info.isCrawlable;
+  // Left out when the shape is unknown: the server then decides by the length alone.
+  if (info.isShort !== null) video.isShort = info.isShort;
   if (!track) return { videoId, supply: { video, track: null, segments: [] } };
   return {
     videoId,
@@ -339,6 +343,10 @@ export async function processVideo(
   }
   // isCrawlable is required by the server: without a boolean, do not supply.
   if (typeof player.info.isCrawlable !== "boolean") return { outcome: "skipped", playerOk: true };
+  // A Short never gets a title: say so and spare YouTube the caption request.
+  if (player.info.isShort === true) {
+    return supplyBody(cfg, deps, buildSupply(videoId, player, null, []), "short");
+  }
   const track = pickTrack(player.info.captionTracks);
   if (!track) {
     return supplyBody(cfg, deps, buildSupply(videoId, player, null, []), "no_captions");
@@ -536,7 +544,8 @@ export async function run(
         if (
           r.outcome === "supplied" ||
           r.outcome === "unavailable" ||
-          r.outcome === "no_captions"
+          r.outcome === "no_captions" ||
+          r.outcome === "short"
         ) {
           supplied++;
         }
