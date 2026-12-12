@@ -113,6 +113,24 @@ export function stripLabelOpener(title: string): string {
   return title;
 }
 
+/** "Part 2", "Pt. 2", "Episode 14", "Ep 14": the number the original title gives the video. */
+const PART_MARKER = /\b(?:part|pt|episode|ep)\b\.?\s*#?\s*(\d{1,3})(?!\d)/i;
+
+/**
+ * A video that the original title numbers as a part keeps the number, so it can be told apart
+ * from the other parts. Only a spelled-out marker counts here. A bare number ("Tier list 2")
+ * could as well belong to a name (Fallout 4), so that case is left to the prompt.
+ */
+export function keepPartNumber(title: string, originalTitle: string): string {
+  const found = PART_MARKER.exec(originalTitle)?.[1];
+  if (found === undefined) return title;
+  const part = Number(found);
+  const shown = (title.match(/\d+/g) ?? []).some((digits) => Number(digits) === part);
+  if (shown || /\b(?:part|episode)\b/i.test(title)) return title;
+  const numbered = /[?!]$/.test(title) ? `${title} (part ${part})` : `${title}, part ${part}`;
+  return numbered.length <= MAX_TITLE_CHARS ? numbered : title;
+}
+
 /**
  * Sentence case starts with a capital. Small models sometimes forget it; fixing that here is
  * cheaper than a retry. A first word with a capital inside it (iPhone, eBay) is left alone.
@@ -196,7 +214,10 @@ export function validateTitle(raw: string, ctx: ValidationContext): ValidationRe
 
   if (/[\r\n]/.test(candidate.trim())) return fail("The title contains a line break.");
 
-  const title = capitaliseFirst(stripLabelOpener(normaliseTitle(candidate)));
+  const title = keepPartNumber(
+    capitaliseFirst(stripLabelOpener(normaliseTitle(candidate))),
+    ctx.originalTitle,
+  );
   if (title === "") return fail("The title is empty.");
   if (title.length > MAX_TITLE_CHARS) {
     return fail(`The title is ${title.length} characters; it must be at most ${MAX_TITLE_CHARS}.`);

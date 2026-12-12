@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   capitaliseFirst,
   normaliseTitle,
+  keepPartNumber,
   stripLabelOpener,
   validateTitle,
 } from "../../../src/llm/validate.ts";
@@ -303,5 +304,49 @@ describe("rejected answers", () => {
 
   it("does not flag a word that merely contains a bait stem", () => {
     expect(ok(wrap("Insanely detailed model of a steam engine"))).toContain("Insanely");
+  });
+});
+
+describe("a part number in the original title", () => {
+  it.each([
+    [
+      "Touring a home office desk setup",
+      "My Desk Setup Tour - Part 2",
+      "Touring a home office desk setup, part 2",
+    ],
+    [
+      "Touring a home office desk setup",
+      "DESK SETUP TOUR PT. 3",
+      "Touring a home office desk setup, part 3",
+    ],
+    ["Rebuilding a boat engine", "Boat rebuild (Episode 14)", "Rebuilding a boat engine, part 14"],
+    ["Rebuilding a boat engine", "Boat rebuild Ep.07", "Rebuilding a boat engine, part 7"],
+    ["Rebuilding a boat engine", "Boat rebuild ep #5", "Rebuilding a boat engine, part 5"],
+    ["Why does the engine stall?", "Engine trouble part 2", "Why does the engine stall? (part 2)"],
+  ])("adds it to %j from %j", (title, original, expected) => {
+    expect(keepPartNumber(title, original)).toBe(expected);
+    expect(ok(wrap(title), original)).toBe(expected);
+  });
+
+  it.each([
+    // The title already shows the number, or already names a part.
+    ["Rebuilding a boat engine | Boat rebuild E14", "Boat rebuild (Episode 14)"],
+    ["Rebuilding a boat engine, part 2", "Boat rebuild part 2"],
+    ["Rebuilding a boat engine, part two", "Boat rebuild part 2"],
+    ["The 2 engines of a boat rebuild", "Boat rebuild part 2"],
+    // No spelled-out marker: a bare number may belong to a name.
+    ["Reviewing a role-playing game", "Fallout 4 review"],
+    ["Ranking quotes in a tier list", "Quote Tier List 2"],
+    ["Touring an apartment", "Apartment 2 tour"],
+    ["A new record of five songs", "New EP 2026 out now"],
+    ["Touring a home office desk setup", ""],
+  ])("leaves %j alone for the original %j", (title, original) => {
+    expect(keepPartNumber(title, original)).toBe(title);
+  });
+
+  it("leaves the number out when the title would get too long", () => {
+    const long = "A " + "very ".repeat(18) + "long title";
+    expect(long.length).toBeGreaterThan(92);
+    expect(keepPartNumber(long, "Something part 2")).toBe(long);
   });
 });

@@ -413,7 +413,7 @@ describe("generateTitle steps and usage", () => {
 
 describe("index", () => {
   it("exposes the LlmApi", () => {
-    expect(PROMPT_VERSION).toBe(4);
+    expect(PROMPT_VERSION).toBe(5);
     expect(llm.PROMPT_VERSION).toBe(PROMPT_VERSION);
     expect(llm.generateTitle).toBe(generateFromIndex);
   });

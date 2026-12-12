@@ -51,6 +51,9 @@ describe("system prompt", () => {
       "Series and episodes",
       "Leave sponsors out",
       "Start with the subject itself",
+      "keep a part or episode number that the original title or the transcript gives",
+      'end with ", part N"',
+      "except a part or episode number, rule 10",
     ]) {
       expect(SYSTEM_PROMPT).toContain(phrase);
     }
