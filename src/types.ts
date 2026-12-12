@@ -121,19 +121,41 @@ export interface Provider {
   complete(system: string, user: string, signal?: AbortSignal): Promise<Completion>;
 }
 
+/** One call to a model while a title was being written. */
+export interface LlmStep {
+  provider: string;
+  model: string;
+  /** 1 is the first answer, 2 the corrective retry. */
+  round: number;
+  ms: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  result: "ok" | "declined" | "invalid" | "error";
+  /** Why the answer was refused, or the error. */
+  note?: string;
+  /** The model's answer, shortened. */
+  answer?: string;
+}
+
+/** What the calls cost, whatever the verdict. */
+export interface LlmUsage {
+  attempts?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  steps?: LlmStep[];
+}
+
 export type LlmOutcome =
-  | {
+  | ({
       kind: "ok";
       title: string;
       provider: string;
       model: string;
       attempts: number;
-      inputTokens?: number;
-      outputTokens?: number;
-    }
+    } & LlmUsage)
   /** The model judged the transcript too thin to title (music, no speech, noise). */
-  | { kind: "declined"; reason: string; provider: string; model: string }
-  | { kind: "error"; message: string };
+  | ({ kind: "declined"; reason: string; provider: string; model: string } & LlmUsage)
+  | ({ kind: "error"; message: string } & LlmUsage);
 
 export interface LlmApi {
   /** Bumped whenever the prompt or validation changes in a way that should regenerate titles. */
@@ -160,6 +182,35 @@ export type PipelineOutcome =
   | { kind: "blocked" }
   /** A transient failure before any verdict (network, upstream 5xx). */
   | { kind: "error"; message: string };
+
+/**
+ * What one run learned, kept for the operator's console. `video` and `transcript` are only
+ * set for a video that passed the eligibility check, so nothing about an unlisted or private
+ * video is ever kept.
+ */
+export interface RunRecord {
+  msTotal: number;
+  /** The DeArrow check plus reading the video and its captions. */
+  msRead: number;
+  msLlm?: number;
+  community: "no" | "yes" | "unknown" | "skipped";
+  video?: {
+    title: string;
+    channel: string;
+    channelId: string;
+    lengthSeconds: number;
+    viewCount: number | null;
+  };
+  transcript?: {
+    /** Exactly what the model was given. */
+    text: string;
+    speechChars: number;
+    sampled: boolean;
+    language: string;
+    track: "asr" | "manual";
+  };
+  llm?: { provider?: string; model?: string } & LlmUsage;
+}
 
 /** One row of the bucket a client downloads. */
 export type BucketEntry = { title: string } | { none: true; retryAfter: number };

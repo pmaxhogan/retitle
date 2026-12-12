@@ -620,20 +620,33 @@ describe("stats, purge", () => {
         pending: 1,
         source: { server: 1, supplied: 0 },
       },
-      wanted: { ondemand: 0, push: 0, feed: 0, leased: 0 },
+      wanted: { admin: 0, ondemand: 0, push: 0, feed: 0, leased: 0 },
       tokens: { active: 1, revoked: 1 },
       breaker: { open: false, until: 0, consecutive: 0 },
-      today: { generations: 5, reads: 2 },
+      today: { generations: 5, reads: 2, supplied: { supplier: 0, fetcher: 0 } },
+      yesterday: { generations: 0, reads: 0, supplied: { supplier: 0, fetcher: 0 } },
       precompute: {
         channels: { manual: 0, api: 0 },
         hubLive: 0,
         gone: 0,
         googleTokens: 0,
+        googleFailing: 0,
+        googleOldestOkAt: 0,
         queuedToday: 0,
       },
     });
     // Another day starts from zero.
-    expect((await store().stats(NOW + DAY)).today).toEqual({ generations: 0, reads: 0 });
+    const nextDay = await store().stats(NOW + DAY);
+    expect(nextDay.today).toEqual({
+      generations: 0,
+      reads: 0,
+      supplied: { supplier: 0, fetcher: 0 },
+    });
+    expect(nextDay.yesterday).toEqual({
+      generations: 5,
+      reads: 2,
+      supplied: { supplier: 0, fetcher: 0 },
+    });
   });
 
   it("reports an open breaker", async () => {
@@ -1005,7 +1018,13 @@ describe("wanted queue: enqueue", () => {
     expect(await enqueue(waiting(3), "feed")).toBe(0);
     await enqueue(["p0000000001"], "push");
     await enqueue(["o0000000001"], "ondemand");
-    expect((await store().stats(NOW)).wanted).toEqual({ ondemand: 1, push: 1, feed: 3, leased: 0 });
+    expect((await store().stats(NOW)).wanted).toEqual({
+      admin: 0,
+      ondemand: 1,
+      push: 1,
+      feed: 3,
+      leased: 0,
+    });
   });
 
   it("skips videos that already have an answer or are being generated", async () => {
@@ -1198,7 +1217,13 @@ describe("wanted queue: leasing", () => {
     }
     // The sixth lease ran 10 minutes and nobody answered: the row is retired, not offered.
     expect((await lease(now)).videos).toEqual([]);
-    expect((await store().stats(now)).wanted).toEqual({ ondemand: 0, push: 0, feed: 0, leased: 0 });
+    expect((await store().stats(now)).wanted).toEqual({
+      admin: 0,
+      ondemand: 0,
+      push: 0,
+      feed: 0,
+      leased: 0,
+    });
     expect(await store().peek("w0000000001", now)).toEqual({
       status: "none",
       reason: "failed",
@@ -1375,7 +1400,7 @@ describe("blocked runs and release", () => {
     await store().release(ids, NOW);
     const stats = await store().stats(NOW);
     expect(stats.titles.pending).toBe(0);
-    expect(stats.wanted).toEqual({ ondemand: 0, push: 0, feed: 2, leased: 0 });
+    expect(stats.wanted).toEqual({ admin: 0, ondemand: 0, push: 0, feed: 2, leased: 0 });
   });
 
   it("removes a finished video from the queue for every outcome", async () => {

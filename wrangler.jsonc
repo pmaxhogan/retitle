@@ -48,11 +48,14 @@
     // Most channels the shared list holds, and most videos queued ahead of demand per UTC day.
     "CHANNELS_MAX": "5000",
     "PRECOMPUTE_PER_DAY": "300",
+    // How long a run keeps the transcript text the model was given, for the admin console.
+    // The rest of a run (title, model, tokens, timings) is small and stays.
+    "TRANSCRIPT_DAYS": "90",
   },
   // Every minute: precompute upkeep, then retry videos the server could not read, when YouTube lets it.
   "triggers": { "crons": ["* * * * *"] },
   // Secrets, set with `wrangler secret put` or in the dashboard, never here:
-  //   ADMIN_TOKEN          bearer token for /admin (scripts, first setup)
+  //   ADMIN_TOKEN          bearer token for /admin, for a deployment without Cloudflare Access
   //   ANTHROPIC_API_KEY    optional; turns the "anthropic" provider on
   //   ACCESS_TEAM_DOMAIN   <team>.cloudflareaccess.com, to put /admin behind Cloudflare Access
   //   ACCESS_AUD           the Access application's audience tag

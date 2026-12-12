@@ -103,7 +103,7 @@ describe("runTick", () => {
     expect(youtube.calls.filter((c) => c === "player")).toHaveLength(1);
     const stats = await store().stats(NOW);
     expect(stats.breaker).toEqual({ open: true, until: NOW + 600, consecutive: 1 });
-    expect(stats.wanted).toEqual({ ondemand: 0, push: 0, feed: 2, leased: 0 });
+    expect(stats.wanted).toEqual({ admin: 0, ondemand: 0, push: 0, feed: 2, leased: 0 });
     expect(stats.titles.pending).toBe(0);
   });
 

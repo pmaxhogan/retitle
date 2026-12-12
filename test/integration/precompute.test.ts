@@ -1084,6 +1084,8 @@ describe("admin stats", () => {
       hubLive: 1,
       gone: 1,
       googleTokens: 1,
+      googleFailing: 0,
+      googleOldestOkAt: Math.floor(NOW / 3600) * 3600,
       queuedToday: 1,
     });
   });

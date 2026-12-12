@@ -12,6 +12,7 @@ beforeEach(async () => {
 
 /** The schema exactly as the first deployment created it (v1), with no schema_version. */
 const V1 = [
+  "DROP TABLE IF EXISTS runs",
   "DROP TABLE IF EXISTS google_tokens",
   "DROP TABLE IF EXISTS channels",
   "DROP TABLE IF EXISTS wanted",
@@ -35,7 +36,7 @@ describe("schema versions", () => {
       state.storage.sql.exec("SELECT value FROM kv WHERE key = 'schema_version'").one(),
     );
     expect(version).toEqual({ value: String(SCHEMA_VERSION) });
-    expect(SCHEMA_VERSION).toBe(3);
+    expect(SCHEMA_VERSION).toBe(4);
   });
 
   it("upgrades a v1 database to the newest version and keeps its rows", async () => {
@@ -57,7 +58,7 @@ describe("schema versions", () => {
       migrate(sql);
 
       expect(sql.exec("SELECT value FROM kv WHERE key = 'schema_version'").one()).toEqual({
-        value: "3",
+        value: String(SCHEMA_VERSION),
       });
       expect(sql.exec("SELECT video_id, title, source FROM titles").one()).toEqual({
         video_id: "legacyvideo",
@@ -96,9 +97,10 @@ describe("schema versions", () => {
     ).toEqual({ k: { title: "Old title" } });
   });
 
-  it("upgrades a v2 database to v3 and keeps its rows", async () => {
+  it("upgrades a v2 database to the newest version and keeps its rows", async () => {
     await runInDurableObject(store(), (_i: Store, state) => {
       const sql = state.storage.sql;
+      sql.exec("DROP TABLE runs");
       sql.exec("DROP TABLE google_tokens");
       sql.exec("DROP TABLE channels");
       sql.exec("INSERT OR REPLACE INTO kv (key, value) VALUES ('schema_version', '2')");
@@ -116,7 +118,7 @@ describe("schema versions", () => {
       migrate(sql);
 
       expect(sql.exec("SELECT value FROM kv WHERE key = 'schema_version'").one()).toEqual({
-        value: "3",
+        value: String(SCHEMA_VERSION),
       });
       expect(sql.exec("SELECT title, source FROM titles").one()).toEqual({
         title: "Kept",
@@ -131,6 +133,76 @@ describe("schema versions", () => {
       expect(sql.exec("SELECT COUNT(*) AS n FROM channels").one()).toEqual({ n: 0 });
       expect(sql.exec("SELECT COUNT(*) AS n FROM google_tokens").one()).toEqual({ n: 0 });
     });
+  });
+
+  it("upgrades a v3 database by adding the runs table and its indexes, keeping its rows", async () => {
+    await runInDurableObject(store(), (_i: Store, state) => {
+      const sql = state.storage.sql;
+      sql.exec("DROP TABLE runs");
+      sql.exec("INSERT OR REPLACE INTO kv (key, value) VALUES ('schema_version', '3')");
+      sql.exec(
+        `INSERT INTO titles (video_id, key, prefix, status, title, attempts, created_at, updated_at, source)
+         VALUES ('v3video', 'k', 'kkkk', 'ok', 'Kept', 1, 5, 5, 'server')`,
+      );
+
+      migrate(sql);
+
+      expect(sql.exec("SELECT value FROM kv WHERE key = 'schema_version'").one()).toEqual({
+        value: String(SCHEMA_VERSION),
+      });
+      expect(sql.exec("SELECT title FROM titles").one()).toEqual({ title: "Kept" });
+      expect(sql.exec("SELECT COUNT(*) AS n FROM runs").one()).toEqual({ n: 0 });
+      const indexes = sql
+        .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index'")
+        .toArray()
+        .map((r) => r.name);
+      expect(indexes).toContain("runs_video");
+      expect(indexes).toContain("runs_at");
+    });
+  });
+
+  it("keeps no token, role or address column in the runs table", async () => {
+    const columns = await runInDurableObject(store(), (_i: Store, state) =>
+      state.storage.sql
+        .exec<{ name: string }>("SELECT name FROM pragma_table_info('runs')")
+        .toArray()
+        .map((r) => r.name),
+    );
+    expect(columns.sort()).toEqual(
+      [
+        "id",
+        "video_id",
+        "at",
+        "origin",
+        "source",
+        "outcome",
+        "reason",
+        "detail",
+        "title",
+        "community",
+        "original_title",
+        "channel",
+        "channel_id",
+        "length_s",
+        "views",
+        "language",
+        "track",
+        "transcript",
+        "transcript_chars",
+        "speech_chars",
+        "sampled",
+        "provider",
+        "model",
+        "prompt_version",
+        "llm_attempts",
+        "input_tokens",
+        "output_tokens",
+        "ms_total",
+        "ms_read",
+        "ms_llm",
+        "steps",
+      ].sort(),
+    );
   });
 
   it("is a no-op on a current database, and safe to run again", async () => {
@@ -148,7 +220,7 @@ describe("schema versions", () => {
       sql.exec("DELETE FROM kv WHERE key = 'schema_version'");
       migrate(sql);
       expect(sql.exec("SELECT value FROM kv WHERE key = 'schema_version'").one()).toEqual({
-        value: "3",
+        value: String(SCHEMA_VERSION),
       });
     });
   });
@@ -159,7 +231,7 @@ describe("schema versions", () => {
       sql.exec("INSERT OR REPLACE INTO kv (key, value) VALUES ('schema_version', 'garbage')");
       migrate(sql);
       expect(sql.exec("SELECT value FROM kv WHERE key = 'schema_version'").one()).toEqual({
-        value: "3",
+        value: String(SCHEMA_VERSION),
       });
     });
   });
@@ -169,6 +241,7 @@ describe("schema versions", () => {
     await runInDurableObject(stub, (_i, state) => {
       const sql = state.storage.sql;
       for (const t of [
+        "runs",
         "google_tokens",
         "channels",
         "wanted",
@@ -185,6 +258,7 @@ describe("schema versions", () => {
         .toArray()
         .map((r) => r.name);
       for (const t of [
+        "runs",
         "google_tokens",
         "channels",
         "wanted",

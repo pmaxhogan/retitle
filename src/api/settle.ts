@@ -1,8 +1,8 @@
 import type { Env } from "../env.ts";
 import { getStore } from "../store/client.ts";
-import type { FinishResult } from "../store/types.ts";
+import type { FinishResult, WantedOrigin } from "../store/types.ts";
 import type { PipelineDeps } from "../pipeline.ts";
-import type { PipelineOutcome, TitleSource } from "../types.ts";
+import type { PipelineOutcome, RunRecord, TitleSource } from "../types.ts";
 import { parseIntVar } from "../util/http.ts";
 import { clockSeconds, resolveFetch, type Deps } from "./context.ts";
 
@@ -16,11 +16,12 @@ export async function settle(
   videoId: string,
   source: TitleSource,
   run: (pipeline: PipelineDeps) => Promise<PipelineOutcome>,
-  caller: { canSupply?: boolean; unconfirmed?: boolean } = {},
+  caller: { canSupply?: boolean; unconfirmed?: boolean; origin?: WantedOrigin } = {},
 ): Promise<FinishResult> {
   const fetchFn = resolveFetch(deps);
   let outcome: PipelineOutcome;
   const probe = { playerOk: false };
+  const trace: { run?: RunRecord } = {};
   try {
     outcome = await run({
       youtube: deps.youtube,
@@ -30,6 +31,7 @@ export async function settle(
       dearrowApi: env.DEARROW_API,
       minViews: parseIntVar(env.MIN_VIEWS, 0),
       probe,
+      trace,
     });
   } catch (error) {
     outcome = { kind: "error", message: error instanceof Error ? error.message : String(error) };
@@ -44,5 +46,7 @@ export async function settle(
     canSupply: caller.canSupply === true,
     unconfirmed: caller.unconfirmed === true,
     playerOk: probe.playerOk,
+    origin: caller.origin,
+    run: trace.run,
   });
 }

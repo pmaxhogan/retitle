@@ -1,11 +1,14 @@
 import { getStore } from "../store/client.ts";
-import { prepare, type Prepared, type PipelineDeps } from "../pipeline.ts";
+import { prepare, runPipeline, type Prepared, type PipelineDeps } from "../pipeline.ts";
 import type { LlmOutcome, Provider, TitleRequest } from "../types.ts";
 import { isVideoId, safeEqual } from "../util/hash.ts";
-import { bearerToken, errorJson, json, parseIntVar, readJsonObject } from "../util/http.ts";
+import { bearerToken, errorJson, json, parseIntVar, readJsonObject, sleep } from "../util/http.ts";
+import { parseVideoRef } from "../util/video-ref.ts";
 import { accessConfigured, verifyAccess } from "./access.ts";
 import { adminPage } from "./admin-page.ts";
-import type { Ctx } from "./context.ts";
+import { genLimits, type Ctx } from "./context.ts";
+import { PENDING_RETRY_SEC } from "./respond.ts";
+import { settle } from "./settle.ts";
 
 const BODY_LIMIT = 4096;
 const LABEL_MAX = 80;
@@ -97,7 +100,55 @@ export async function admin(c: Ctx, path: string): Promise<Response> {
 
   if (path === "/api/stats") {
     if (method !== "GET") return errorJson(405, "method_not_allowed", { allow: "GET" });
-    return json(await store.stats(now));
+    return json({
+      ...(await store.stats(now)),
+      budget: genLimits(c.env).dailyGenBudget,
+      transcriptDays: parseIntVar(c.env.TRANSCRIPT_DAYS, 90),
+    });
+  }
+
+  if (path === "/api/usage") {
+    if (method !== "GET") return errorJson(405, "method_not_allowed", { allow: "GET" });
+    return json(await store.usage(now, Number(c.url.searchParams.get("days") ?? "14")));
+  }
+
+  if (path === "/api/videos") {
+    if (method !== "GET") return errorJson(405, "method_not_allowed", { allow: "GET" });
+    const param = (name: string): string | null => c.url.searchParams.get(name);
+    // A cursor that is not one must not quietly start again from the first page.
+    const before = param("before");
+    if (before !== null && !/^\d{1,12}\.[A-Za-z0-9_-]{11}$/.test(before)) {
+      return errorJson(400, "bad_cursor");
+    }
+    return json(
+      await store.listVideos({
+        limit: Number(param("limit") ?? "50"),
+        before,
+        status: param("status"),
+        reason: param("reason"),
+        source: param("source"),
+        q: param("q"),
+      }),
+    );
+  }
+
+  const videoRoute = /^\/api\/videos\/([^/]+)$/.exec(path);
+  if (videoRoute !== null) {
+    if (method !== "GET") return errorJson(405, "method_not_allowed", { allow: "GET" });
+    const videoId = videoRoute[1];
+    if (!isVideoId(videoId)) return errorJson(400, "bad_video_id");
+    const found = await store.getVideo(videoId);
+    return found === null ? errorJson(404, "not_found") : json(found);
+  }
+
+  if (path === "/api/queue") {
+    if (method !== "GET") return errorJson(405, "method_not_allowed", { allow: "GET" });
+    return json(await store.listQueue(Number(c.url.searchParams.get("limit") ?? "200")));
+  }
+
+  if (path === "/api/force") {
+    if (method !== "POST") return errorJson(405, "method_not_allowed", { allow: "POST" });
+    return force(c);
   }
 
   if (path === "/api/purge") {
@@ -114,6 +165,48 @@ export async function admin(c: Ctx, path: string): Promise<Response> {
   }
 
   return errorJson(404, "not_found");
+}
+
+/**
+ * Asks for one video again, by id or link. The server reads it now when YouTube lets it;
+ * otherwise the video goes to the front of the queue. Nothing here names the video in a log.
+ */
+async function force(c: Ctx): Promise<Response> {
+  const body = await readJsonObject(c.request, BODY_LIMIT);
+  const videoId = parseVideoRef(body?.["video"]);
+  if (videoId === null) return errorJson(400, "bad_video");
+
+  const now = c.now();
+  const started = await getStore(c.env).force(videoId, now, genLimits(c.env));
+  if (started.kind === "queued") return json({ videoId, started: "queued", why: started.why });
+  if (started.kind === "inflight") return json({ videoId, started: "inflight" });
+  if (started.kind === "paused") {
+    return json({ videoId, started: "paused", retryAfter: now + started.retryAfterSec });
+  }
+
+  // This request owns the generation: it must end in `finish`, even if we stop waiting.
+  const run = settle(c.env, c.deps, videoId, "server", (deps) => runPipeline(videoId, deps), {
+    origin: "admin",
+  });
+  c.exec.waitUntil(
+    run.then(
+      () => undefined,
+      (error: unknown) => {
+        console.error(
+          JSON.stringify({
+            evt: "finish_failed",
+            message: error instanceof Error ? error.message : "unknown",
+          }),
+        );
+      },
+    ),
+  );
+  const result = await Promise.race([run, sleep(c.timing.generateWaitMs).then(() => null)]);
+  return json({
+    videoId,
+    started: "server",
+    result: result ?? { status: "pending", retryAfter: c.now() + PENDING_RETRY_SEC },
+  });
 }
 
 interface PreviewResult {

@@ -115,6 +115,15 @@ export function privacyPage(repoUrl: string): string {
 <p>This is what the server keeps, in plain words.</p>
 <h2>Titles</h2>
 <p>Generated titles are stored keyed by video, so the same video is answered from storage.</p>
+<h2>Run history</h2>
+<p>For each video a title was asked for, the server keeps a record of the run: when it ran, the
+result, the model used and how long it took. For a public video it also keeps the video's
+original title and channel and the caption text the title was written from; the caption text is
+deleted after a limited time (90 days unless the operator changed it) and the whole record after
+a year. For an unlisted or
+private video nothing is kept beyond the fact that it was refused. The person who runs this
+server can read these records. They do not say who asked: no invite token, account or address
+is stored with a video.</p>
 <h2>Invites</h2>
 <p>Invite tokens are stored only as hashes, with a counter per token. A counter is never stored
 alongside a video id.</p>

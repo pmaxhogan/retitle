@@ -47,6 +47,18 @@ describe("generateTitle", () => {
       attempts: 1,
       inputTokens: 700,
       outputTokens: 14,
+      steps: [
+        {
+          provider: "a",
+          model: "a-model",
+          round: 1,
+          ms: expect.any(Number),
+          inputTokens: 700,
+          outputTokens: 14,
+          result: "ok",
+          answer: GOOD,
+        },
+      ],
     });
     const { system, user } = buildMessages(REQ);
     expect(a.complete).toHaveBeenCalledWith(system, user, expect.any(AbortSignal));
@@ -108,6 +120,18 @@ describe("generateTitle", () => {
       reason: "only song lyrics",
       provider: "a",
       model: "a-model",
+      attempts: 1,
+      steps: [
+        {
+          provider: "a",
+          model: "a-model",
+          round: 1,
+          ms: expect.any(Number),
+          result: "declined",
+          note: "only song lyrics",
+          answer: '{"title": null, "reason": "only song lyrics"}',
+        },
+      ],
     });
     expect(b.complete).not.toHaveBeenCalled();
   });
@@ -132,7 +156,21 @@ describe("generateTitle", () => {
   it("reports a provider error when the last thing that happened was a throw", async () => {
     const a = fake("a", [new Error("boom")]);
     const out = await generateTitle(REQ, [a.provider]);
-    expect(out).toEqual({ kind: "error", message: "a failed: boom" });
+    expect(out).toEqual({
+      kind: "error",
+      message: "a failed: boom",
+      attempts: 1,
+      steps: [
+        {
+          provider: "a",
+          model: "a-model",
+          round: 1,
+          ms: expect.any(Number),
+          result: "error",
+          note: "boom",
+        },
+      ],
+    });
   });
 
   it("stringifies non-Error throws", async () => {
@@ -140,7 +178,21 @@ describe("generateTitle", () => {
       throw "plain string";
     });
     const out = await generateTitle(REQ, [{ name: "a", model: "m", complete }]);
-    expect(out).toEqual({ kind: "error", message: "a failed: plain string" });
+    expect(out).toEqual({
+      kind: "error",
+      message: "a failed: plain string",
+      attempts: 1,
+      steps: [
+        {
+          provider: "a",
+          model: "m",
+          round: 1,
+          ms: expect.any(Number),
+          result: "error",
+          note: "plain string",
+        },
+      ],
+    });
   });
 
   it("errors cleanly with no providers", async () => {
@@ -183,7 +235,179 @@ describe("generateTitle", () => {
     };
     const pending = generateTitle(REQ, [hang]);
     await vi.advanceTimersByTimeAsync(PROVIDER_TIMEOUT_MS + 1);
-    expect(await pending).toEqual({ kind: "error", message: "slow failed: timed out after 12s" });
+    expect(await pending).toEqual({
+      kind: "error",
+      message: "slow failed: timed out after 12s",
+      attempts: 1,
+      steps: [
+        {
+          provider: "slow",
+          model: "m",
+          round: 1,
+          ms: expect.any(Number),
+          result: "error",
+          note: "timed out after 12s",
+        },
+      ],
+    });
+  });
+});
+
+describe("generateTitle steps and usage", () => {
+  it("records one ok step for a first-try answer, with the trimmed answer and its tokens", async () => {
+    const a = fake("a", [{ text: `  \n${GOOD}\n `, inputTokens: 10, outputTokens: 3 }]);
+    const out = await generateTitle(REQ, [a.provider]);
+    expect(out.kind).toBe("ok");
+    expect(out.attempts).toBe(1);
+    expect(out.inputTokens).toBe(10);
+    expect(out.outputTokens).toBe(3);
+    expect(out.steps).toHaveLength(1);
+    expect(out.steps?.[0]).toMatchObject({ round: 1, result: "ok", answer: GOOD });
+    expect(out.steps?.[0]?.note).toBeUndefined();
+  });
+
+  it("records an invalid first round and an ok second round, and sums the tokens", async () => {
+    const a = fake("a", [
+      { text: TITLE_CASE, inputTokens: 700, outputTokens: 14 },
+      { text: GOOD, inputTokens: 800, outputTokens: 12 },
+    ]);
+    const out = await generateTitle(REQ, [a.provider]);
+    expect(out).toMatchObject({ kind: "ok", attempts: 2, inputTokens: 1500, outputTokens: 26 });
+    expect(out.steps).toHaveLength(2);
+    expect(out.steps?.[0]).toMatchObject({
+      provider: "a",
+      model: "a-model",
+      round: 1,
+      result: "invalid",
+      inputTokens: 700,
+      outputTokens: 14,
+      answer: TITLE_CASE,
+    });
+    expect(out.steps?.[0]?.note).toMatch(/Title Case/);
+    expect(out.steps?.[1]).toMatchObject({
+      provider: "a",
+      round: 2,
+      result: "ok",
+      inputTokens: 800,
+      outputTokens: 12,
+      answer: GOOD,
+    });
+    for (const step of out.steps ?? []) expect(step.ms).toBeGreaterThanOrEqual(0);
+  });
+
+  it("falls through to the second provider after two bad rounds and lists all three calls", async () => {
+    const a = fake("a", [TITLE_CASE, TITLE_CASE]);
+    const b = fake("b", [GOOD]);
+    const out = await generateTitle(REQ, [a.provider, b.provider]);
+    expect(out).toMatchObject({ kind: "ok", provider: "b", attempts: 3 });
+    expect(out.steps?.map((s) => [s.provider, s.round, s.result])).toEqual([
+      ["a", 1, "invalid"],
+      ["a", 2, "invalid"],
+      ["b", 1, "ok"],
+    ]);
+  });
+
+  it("goes to the next provider after a throw and keeps the throw as an error step", async () => {
+    const a = fake("a", [new Error("503 upstream")]);
+    const b = fake("b", [GOOD]);
+    const out = await generateTitle(REQ, [a.provider, b.provider]);
+    expect(out.steps?.map((s) => [s.provider, s.round, s.result])).toEqual([
+      ["a", 1, "error"],
+      ["b", 1, "ok"],
+    ]);
+    expect(out.steps?.[0]?.note).toBe("503 upstream");
+    expect(out.steps?.[0]?.answer).toBeUndefined();
+    expect(out.steps?.[0]?.inputTokens).toBeUndefined();
+  });
+
+  it("carries steps and tokens on a decline, including one after an invalid round", async () => {
+    const a = fake("a", [
+      { text: TITLE_CASE, inputTokens: 5, outputTokens: 1 },
+      { text: '{"title": null, "reason": "too thin"}', inputTokens: 6, outputTokens: 2 },
+    ]);
+    const out = await generateTitle(REQ, [a.provider]);
+    expect(out).toMatchObject({
+      kind: "declined",
+      reason: "too thin",
+      attempts: 2,
+      inputTokens: 11,
+      outputTokens: 3,
+    });
+    expect(out.steps?.map((s) => s.result)).toEqual(["invalid", "declined"]);
+    expect(out.steps?.[1]?.note).toBe("too thin");
+  });
+
+  it("carries steps, attempts and tokens on an error after every provider failed", async () => {
+    const a = fake("a", [
+      { text: TITLE_CASE, inputTokens: 1, outputTokens: 1 },
+      { text: TITLE_CASE, inputTokens: 1, outputTokens: 1 },
+    ]);
+    const b = fake("b", [
+      { text: '{"title": "Engines"}', inputTokens: 2, outputTokens: 1 },
+      new Error("boom"),
+    ]);
+    const out = await generateTitle(REQ, [a.provider, b.provider]);
+    expect(out.kind).toBe("error");
+    expect(out.attempts).toBe(4);
+    expect(out.inputTokens).toBe(4);
+    expect(out.outputTokens).toBe(3);
+    expect(out.steps?.map((s) => [s.provider, s.round, s.result])).toEqual([
+      ["a", 1, "invalid"],
+      ["a", 2, "invalid"],
+      ["b", 1, "invalid"],
+      ["b", 2, "error"],
+    ]);
+  });
+
+  it("has no steps and no attempts when there is no provider", async () => {
+    const out = await generateTitle(REQ, []);
+    expect(out.kind).toBe("error");
+    expect(out.attempts).toBe(0);
+    expect(out.steps).toEqual([]);
+    expect(out.inputTokens).toBeUndefined();
+  });
+
+  it("records a timeout as an error step, with the time it took", async () => {
+    vi.useFakeTimers();
+    const hang: Provider = {
+      name: "slow",
+      model: "slow-model",
+      complete: () => new Promise<Completion>(() => {}),
+    };
+    const b = fake("b", [GOOD]);
+    const pending = generateTitle(REQ, [hang, b.provider]);
+    await vi.advanceTimersByTimeAsync(PROVIDER_TIMEOUT_MS + 1);
+    const out = await pending;
+    expect(out.steps?.[0]).toMatchObject({
+      provider: "slow",
+      model: "slow-model",
+      round: 1,
+      result: "error",
+      note: "timed out after 12s",
+    });
+    expect(out.steps?.[0]?.ms).toBeGreaterThanOrEqual(PROVIDER_TIMEOUT_MS);
+    expect(out.steps?.[1]).toMatchObject({ provider: "b", result: "ok" });
+  });
+
+  it("cuts a long answer to 300 characters and a long note to 200", async () => {
+    const long = "x".repeat(900);
+    const a = fake("a", [long, long]);
+    const out = await generateTitle(REQ, [a.provider]);
+    expect(out.kind).toBe("error");
+    for (const step of out.steps ?? []) {
+      expect(step.answer).toBe(long.slice(0, 300));
+      expect((step.note ?? "").length).toBeLessThanOrEqual(200);
+    }
+
+    const reason = "r".repeat(500);
+    const b = fake("b", [`{"title": null, "reason": "${reason}"}`]);
+    const declined = await generateTitle(REQ, [b.provider]);
+    expect(declined.kind).toBe("declined");
+    expect(declined.steps?.[0]?.note).toBe(reason.slice(0, 200));
+
+    const c = fake("c", [new Error("e".repeat(500))]);
+    const failed = await generateTitle(REQ, [c.provider]);
+    expect(failed.steps?.[0]?.note).toBe("e".repeat(200));
   });
 });
 

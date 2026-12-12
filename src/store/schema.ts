@@ -41,6 +41,20 @@ const STEPS: ((sql: SqlStorage) => void)[] = [
       created_at INTEGER NOT NULL, last_pull_at INTEGER NOT NULL DEFAULT 0,
       last_ok_at INTEGER NOT NULL DEFAULT 0, fails INTEGER NOT NULL DEFAULT 0)`);
   },
+  // v4: one row per pipeline run, for the operator's console. No token, role or address:
+  // a run says what was read and written for a video, never who asked for it.
+  (sql) => {
+    sql.exec(`CREATE TABLE IF NOT EXISTS runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, video_id TEXT NOT NULL, at INTEGER NOT NULL,
+      origin TEXT NOT NULL, source TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT, detail TEXT,
+      title TEXT, community TEXT, original_title TEXT, channel TEXT, channel_id TEXT,
+      length_s INTEGER, views INTEGER, language TEXT, track TEXT, transcript TEXT,
+      transcript_chars INTEGER, speech_chars INTEGER, sampled INTEGER, provider TEXT, model TEXT,
+      prompt_version INTEGER, llm_attempts INTEGER, input_tokens INTEGER, output_tokens INTEGER,
+      ms_total INTEGER, ms_read INTEGER, ms_llm INTEGER, steps TEXT)`);
+    sql.exec("CREATE INDEX IF NOT EXISTS runs_video ON runs (video_id, id)");
+    sql.exec("CREATE INDEX IF NOT EXISTS runs_at ON runs (at)");
+  },
 ];
 
 export const SCHEMA_VERSION = STEPS.length;

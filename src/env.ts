@@ -26,6 +26,7 @@ export interface Env {
   REPO_URL: string;
   CHANNELS_MAX: string;
   PRECOMPUTE_PER_DAY: string;
+  TRANSCRIPT_DAYS: string;
 
   ADMIN_TOKEN?: string;
   ANTHROPIC_API_KEY?: string;

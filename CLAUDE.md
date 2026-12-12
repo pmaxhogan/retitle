@@ -25,8 +25,8 @@ Deploys happen on push to main through Workers Builds. Never run `wrangler deplo
 - `src/pipeline.ts` - one video in, one outcome out: DeArrow check, eligibility, transcript, model
 - `src/dearrow.ts` - "does a community title exist" by hash prefix
 - `src/store/` - the SQLite Durable Object: titles, tokens, limits, breaker, the wanted queue,
-  channels, sealed Google tokens. `schema.ts` holds numbered migrations: add a step, never
-  edit one that has shipped
+  channels, sealed Google tokens, the run history. `schema.ts` holds numbered migrations:
+  add a step, never edit one that has shipped
 - `src/api/` - HTTP handlers: `/v1` (look up, generate, supply, wanted), `/admin`, access
   checks, `tick.ts` (the every-minute cron), `precompute.ts` (store and env adapter)
 - `src/precompute/` - WebSub, feeds, channel import, Google sign-in, the `/connect` pages.
@@ -55,6 +55,11 @@ Deploys happen on push to main through Workers Builds. Never run `wrangler deplo
   `isCrawlable`, and are used only for a video the server is waiting for.
 - Nothing may link a channel or a video to a person: no user id on a channel row, coarse
   timestamps, and the Google token row holds only the sealed token.
+- A run row (the `runs` table behind the admin page) keeps a video's title, channel and
+  caption text only once the eligibility check has passed, and never a token, a role or an
+  address. A bot check is not a run and is never recorded.
+- The admin "Generate now" sets the stored answer and its backoff aside and nothing else.
+  It must never skip the community check, the eligibility check, the breaker or the budget.
 - `src/youtube/` runs in both the Worker and plain Node (the fetcher). Keep it free of
   Worker-only APIs.
 

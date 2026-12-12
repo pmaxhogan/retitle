@@ -554,9 +554,11 @@ describe("token roles", () => {
   it("offers the roles on the page, reader preselected, and a control per token", async () => {
     const h = harness();
     const html = await (await call(h.deps, get("/admin"))).res.text();
-    for (const role of ["reader", "supplier", "fetcher"]) expect(html).toContain(`value="${role}"`);
-    expect(html).toContain('<option value="reader" selected>');
-    expect(html).not.toContain('<option value="supplier" selected>');
+    // The page builds its controls in script. The first option of a select is the one chosen,
+    // so the order of this list is what makes a new token a reader.
+    expect(html).toContain(
+      '["reader", "supplier", "fetcher"].map((x) => h("option", { value: x }, x))',
+    );
     expect(html).toContain('"PATCH"');
   });
 
@@ -617,7 +619,7 @@ describe("queue and sources in stats and purge", () => {
     await call(h.deps, send("POST", "/v1/titles", { videoId: ID }, t.token));
     await store().enqueueWanted(["f0000000001"], "feed", 0, NOW);
     const stats = await body((await call(h.deps, asAdmin("GET", "/api/stats"))).res);
-    expect(stats["wanted"]).toEqual({ ondemand: 1, push: 0, feed: 1, leased: 0 });
+    expect(stats["wanted"]).toEqual({ admin: 0, ondemand: 1, push: 0, feed: 1, leased: 0 });
     expect(stats["titles"]["source"]).toEqual({ server: 0, supplied: 0 });
   });
 

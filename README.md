@@ -64,6 +64,13 @@ this.
 - Only public videos are titled. Unlisted and private videos are refused. When a client
   supplies a video, that check rests on what the client reported, which is why supplying
   needs a trusted token.
+- The person who runs a server can see which videos a title was asked for. Each run is
+  recorded for the `/admin` page: the result, the model, tokens and timings, and for a
+  public video its original title, channel and the caption text the title was written from
+  (the text is deleted after `TRANSCRIPT_DAYS`, 90 by default, the record after a year). A
+  run never says who asked:
+  no token, account or address is stored with a video. For an unlisted or private video
+  only the refusal is kept.
 - The channel list behind "titles ahead of time" is one shared list. It does not record who
   added a channel, and nothing connects it to a token or an account.
 - Connecting a YouTube account stores one thing: an encrypted token that lets the server
@@ -99,11 +106,12 @@ create, no other services.
 2. Connect the repository to Cloudflare Workers Builds (build command `npm run build`,
    deploy command `npx wrangler deploy`), or run `npx wrangler deploy` yourself.
 3. Set the secrets you need (`npx wrangler secret put <NAME>`):
-   - `ADMIN_TOKEN`: a long random string; the bearer token for `/admin`.
+   - `ADMIN_TOKEN`: a long random string; the bearer token for `/admin`. Leave it out when
+     `/admin` sits behind Cloudflare Access (below).
    - `ANTHROPIC_API_KEY`: optional. With it, Claude Haiku writes the titles and Workers AI
      is the fallback.
    - `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`: optional, to protect `/admin` with Cloudflare
-     Access instead of (or as well as) the admin token.
+     Access instead of the admin token.
 4. Open `/admin`, create a token, and put the server address and the token into the client.
 5. Optional: run the fetcher on a home connection with a `fetcher` token
    ([fetcher/README.md](fetcher/README.md)).
@@ -119,6 +127,28 @@ server runs on Workers AI alone, so a fresh deployment needs no model key at all
 (3,000 by default, roughly a tenth of a cent each). `PRECOMPUTE_PER_DAY` caps how many
 new uploads are queued ahead of time. Until `ADMIN_TOKEN` or the Access pair is set,
 `/admin` answers 404.
+
+### The admin page
+
+`/admin` is the operator's console:
+
+- Overview: titles stored, reasons for "no title", the waiting list, the breaker, today
+  against the daily budget, and runs, tokens and timings by day and by model.
+- Videos: every video a title was asked for, with search and filters. A video's page shows
+  each run: the caption text the model was given, the title it wrote, which model, how many
+  attempts and tokens, and how long each stage took.
+- Generate now: paste a video id or a link to ask for that video again. It sets the stored
+  answer and its retry wait aside and nothing else: a video with a community title, an
+  unlisted video or a blocked server gets the same answer as always. When the server cannot
+  read YouTube the video goes to the front of the waiting list for a fetcher.
+- Tokens: create, change the role of, and revoke invite tokens.
+
+To put it behind Cloudflare Access, create a self-hosted Access application for
+`<your host>/admin` and `<your host>/admin/*` only. The rest of the host is called by
+phones, the fetcher and YouTube's hub and has to stay outside it. Then set
+`ACCESS_TEAM_DOMAIN` (`<team>.cloudflareaccess.com`) and `ACCESS_AUD` (the application's
+audience tag) and remove `ADMIN_TOKEN`. The Worker checks the Access token on every admin
+request itself. A script that calls `/admin/api` uses an Access service token.
 
 ### Being a good neighbour
 

@@ -132,7 +132,7 @@ export async function dumpStore(): Promise<string> {
   const { runInDurableObject } = await import("cloudflare:test");
   return runInDurableObject(store(), (_instance, state) => {
     const parts: string[] = [];
-    for (const table of ["titles", "tokens", "wanted", "counters", "kv"]) {
+    for (const table of ["titles", "tokens", "wanted", "counters", "kv", "runs"]) {
       parts.push(JSON.stringify(state.storage.sql.exec(`SELECT * FROM ${table}`).toArray()));
     }
     return parts.join("\n");

@@ -4,29 +4,41 @@ import type { Env } from "../env.ts";
 import type {
   BucketEntry,
   GenerateResponse,
+  LlmStep,
   NoneReason,
+  RunRecord,
   TitleSource,
   TokenRole,
 } from "../types.ts";
 import { base64Url, sha256Hex, toHex, videoKey } from "../util/hash.ts";
+import { parseIntVar } from "../util/http.ts";
 import { breakerDuration, errorBackoff, leaseBackoff, noneBackoff } from "./backoff.ts";
 import { migrate } from "./schema.ts";
 import type {
   BeginArgs,
   BeginResult,
   ChannelSource,
+  CurrentAnswer,
+  DayCounts,
   FinishArgs,
   FinishResult,
+  ForceResult,
   GenLimits,
   LeaseArgs,
   LeaseResult,
   LookupArgs,
   LookupResult,
   PrecomputeLimits,
+  QueueRow,
+  RunDetail,
   Stats,
   SupplyBeginArgs,
   SupplyBeginOutcome,
   TokenInfo,
+  Usage,
+  VideoDetail,
+  VideoList,
+  VideoListArgs,
   WantedOrigin,
 } from "./types.ts";
 
@@ -64,6 +76,14 @@ const GOOGLE_MAX_FAILS = 14;
 /** A push or feed video whose captions are not there yet is tried again, this many times. */
 const MAX_CAPTION_ATTEMPTS = 5;
 const NEED_RETRY_MAX = 300;
+const TITLE_MAX = 300;
+const TRANSCRIPT_MAX = 64_000;
+const RUNS_SHOWN = 20;
+/** A run record is deleted after this long; its transcript text goes sooner (TRANSCRIPT_DAYS). */
+const RUNS_KEEP_DAYS = 365;
+const LIST_MAX = 200;
+/** Run times looked at for the console's percentiles. */
+const USAGE_ROWS_MAX = 50_000;
 
 type TitleRow = {
   video_id: string;
@@ -97,6 +117,7 @@ function needRetry(seconds: number): number {
  * two callers generating the same video, the rate limiter and the circuit breaker.
  * Methods that hash await first and then run only synchronous SQL, so each decision is atomic.
  * Counters hold plain counts: no token, address or video id is ever stored next to another.
+ * A run row says what was read and written for a video, never who asked for it.
  */
 export class Store extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -262,6 +283,8 @@ export class Store extends DurableObject<Env> {
 
     for (const c of perToken) bump(sql, c.key, c.win);
     bump(sql, "g:gen:day", day);
+    // A plain count per role and day: how much of the reading phones and fetchers carry.
+    bump(sql, `g:sup:${auth.role}:day`, day);
     pruneCounters(sql, now);
     claim(sql, args.videoId, key, now);
     return { kind: "go", role: auth.role };
@@ -285,7 +308,8 @@ export class Store extends DurableObject<Env> {
       setKv(sql, "breaker_until", String(now + duration));
       releaseWanted(sql, videoId, now);
       const head = args.canSupply === true ? SUPPLY_HEAD_START : 0;
-      enqueue(sql, [videoId], "ondemand", now + head, now, args.wantedMax ?? DEFAULT_WANTED_MAX);
+      const origin = args.origin === "admin" ? "admin" : "ondemand";
+      enqueue(sql, [videoId], origin, now + head, now, args.wantedMax ?? DEFAULT_WANTED_MAX);
       return { status: "need", retryAfter: now + needRetry(duration) };
     }
 
@@ -303,8 +327,24 @@ export class Store extends DurableObject<Env> {
       outcome.kind === "none" &&
       outcome.reason === "no_transcript" &&
       queued !== undefined &&
-      queued.origin !== "ondemand" &&
+      (queued.origin === "push" || queued.origin === "feed") &&
       queued.attempts < MAX_CAPTION_ATTEMPTS;
+    const record = (
+      kind: "ok" | "none" | "error",
+      fields: { reason?: string; detail?: string; title?: string },
+    ): void => {
+      if (args.run === undefined) return;
+      insertRun(sql, args.run, {
+        videoId,
+        now,
+        origin: args.origin ?? queued?.origin ?? "ondemand",
+        source,
+        promptVersion: args.promptVersion,
+        outcome: kind,
+        ...fields,
+      });
+      pruneRuns(sql, now, parseIntVar(this.env.TRANSCRIPT_DAYS, 90));
+    };
     if (unconfirmed) {
       sql.exec(
         "UPDATE wanted SET not_before = ?, leased_until = 0 WHERE video_id = ?",
@@ -328,10 +368,12 @@ export class Store extends DurableObject<Env> {
           prompt_version: args.promptVersion,
           source,
         });
+        record("ok", { title: outcome.title });
         return { status: "ok", title: outcome.title };
       }
       case "none": {
         if (unconfirmed) {
+          record("none", { reason: "ineligible", detail: UNCONFIRMED });
           return storeNone(
             sql,
             videoId,
@@ -346,6 +388,7 @@ export class Store extends DurableObject<Env> {
         }
         const retryAfter =
           now + Math.max(outcome.retryAfterSec, noneBackoff(outcome.reason, attempts));
+        record("none", { reason: outcome.reason, detail: outcome.detail });
         const stored = storeNone(
           sql,
           videoId,
@@ -368,6 +411,7 @@ export class Store extends DurableObject<Env> {
       }
       case "error": {
         const retryAfter = now + errorBackoff(attempts);
+        record("error", { reason: "failed", detail: outcome.message });
         return storeNone(
           sql,
           videoId,
@@ -785,15 +829,18 @@ export class Store extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const stats: Stats = {
       titles: { ok: 0, none: {}, pending: 0, source: { server: 0, supplied: 0 } },
-      wanted: { ondemand: 0, push: 0, feed: 0, leased: 0 },
+      wanted: { admin: 0, ondemand: 0, push: 0, feed: 0, leased: 0 },
       tokens: { active: 0, revoked: 0 },
       breaker: { open: false, until: 0, consecutive: 0 },
-      today: { generations: 0, reads: 0 },
+      today: dayCounts(sql, windowStart(now, DAY)),
+      yesterday: dayCounts(sql, windowStart(now, DAY) - DAY),
       precompute: {
         channels: { manual: 0, api: 0 },
         hubLive: 0,
         gone: 0,
         googleTokens: 0,
+        googleFailing: 0,
+        googleOldestOkAt: 0,
         queuedToday: 0,
       },
     };
@@ -820,7 +867,12 @@ export class Store extends DurableObject<Env> {
       )
       .toArray();
     for (const q of queued) {
-      if (q.origin === "ondemand" || q.origin === "push" || q.origin === "feed") {
+      if (
+        q.origin === "admin" ||
+        q.origin === "ondemand" ||
+        q.origin === "push" ||
+        q.origin === "feed"
+      ) {
         stats.wanted[q.origin] = q.n;
       }
       stats.wanted.leased += q.leased;
@@ -856,22 +908,324 @@ export class Store extends DurableObject<Env> {
       .exec<{ n: number }>("SELECT COUNT(*) AS n FROM channels WHERE hub_gone = 1")
       .one().n;
     stats.precompute.googleTokens = count(sql, "google_tokens");
+    const google = sql
+      .exec<{ failing: number; oldest: number }>(
+        `SELECT COALESCE(SUM(fails > 0), 0) AS failing, COALESCE(MIN(last_ok_at), 0) AS oldest
+         FROM google_tokens`,
+      )
+      .one();
+    stats.precompute.googleFailing = google.failing;
+    stats.precompute.googleOldestOkAt = google.oldest;
     stats.precompute.queuedToday = counter(sql, "g:pre:day", day);
-    stats.today = {
-      generations: counter(sql, "g:gen:day", day),
-      reads: counter(sql, "g:read:day", day),
-    };
     return stats;
   }
 
+  /** Removes everything kept about one video: its answer, its place in the queue, its runs. */
   async purge(videoId: string): Promise<boolean> {
     const sql = this.ctx.storage.sql;
     const existed =
       getRow(sql, videoId) !== null ||
-      sql.exec("SELECT 1 FROM wanted WHERE video_id = ?", videoId).toArray().length > 0;
+      sql.exec("SELECT 1 FROM wanted WHERE video_id = ?", videoId).toArray().length > 0 ||
+      sql.exec("SELECT 1 FROM runs WHERE video_id = ? LIMIT 1", videoId).toArray().length > 0;
     sql.exec("DELETE FROM titles WHERE video_id = ?", videoId);
     sql.exec("DELETE FROM wanted WHERE video_id = ?", videoId);
+    sql.exec("DELETE FROM runs WHERE video_id = ?", videoId);
     return existed;
+  }
+
+  /**
+   * The operator asks for a video again, by hand. Only the stored answer and its backoff are
+   * set aside: the community check, the eligibility check, the breaker and the day's budget
+   * all apply to the new run as to any other. When the server may not read YouTube now, the
+   * video goes to the front of the queue for a fetcher.
+   */
+  async force(
+    videoId: string,
+    now: number,
+    limits: Pick<GenLimits, "ytFetchPerMin" | "dailyGenBudget"> & { wantedMax?: number },
+  ): Promise<ForceResult> {
+    const key = await videoKey(videoId);
+    const sql = this.ctx.storage.sql;
+    const row = getRow(sql, videoId);
+    if (row?.status === "pending" && now - row.updated_at < PENDING_TTL)
+      return { kind: "inflight" };
+    const minute = windowStart(now, MINUTE);
+    const day = windowStart(now, DAY);
+    if (counter(sql, "g:gen:day", day) >= limits.dailyGenBudget) {
+      return { kind: "paused", retryAfterSec: day + DAY - now };
+    }
+
+    const blocked = now < kvNumber(sql, "breaker_until");
+    if (blocked || counter(sql, "g:yt:min", minute) >= limits.ytFetchPerMin) {
+      const max = limits.wantedMax ?? DEFAULT_WANTED_MAX;
+      const queued =
+        sql.exec("SELECT 1 FROM wanted WHERE video_id = ?", videoId).toArray().length > 0;
+      // A queue full of asked-for videos has no room to make: say so and keep the answer.
+      if (!queued && !hasRoom(sql, max)) return { kind: "paused", retryAfterSec: MINUTE };
+      sql.exec("DELETE FROM titles WHERE video_id = ?", videoId);
+      if (queued) {
+        // A fetcher that holds the video right now keeps its lease; otherwise it is due at once.
+        sql.exec(
+          `UPDATE wanted SET origin = 'admin', attempts = 0,
+             not_before = CASE WHEN leased_until > ? THEN not_before ELSE ? END
+           WHERE video_id = ?`,
+          now,
+          now,
+          videoId,
+        );
+      } else {
+        enqueue(sql, [videoId], "admin", now, now, max);
+      }
+      return { kind: "queued", why: blocked ? "breaker" : "pacing" };
+    }
+
+    sql.exec("DELETE FROM titles WHERE video_id = ?", videoId);
+    sql.exec("UPDATE wanted SET origin = 'admin' WHERE video_id = ?", videoId);
+    bump(sql, "g:yt:min", minute);
+    bump(sql, "g:gen:day", day);
+    pruneCounters(sql, now);
+    claim(sql, videoId, key, now);
+    return { kind: "go" };
+  }
+
+  /** Stored answers, newest first, each with its latest run. */
+  async listVideos(args: VideoListArgs): Promise<VideoList> {
+    const sql = this.ctx.storage.sql;
+    const where: string[] = [];
+    const params: (string | number)[] = [];
+    if (args.status === "ok" || args.status === "none" || args.status === "pending") {
+      where.push("t.status = ?");
+      params.push(args.status);
+    }
+    if (typeof args.reason === "string" && args.reason !== "") {
+      where.push("t.reason = ?");
+      params.push(args.reason);
+    }
+    if (args.source === "server" || args.source === "supplied") {
+      where.push("t.source = ?");
+      params.push(args.source);
+    }
+    const q = (args.q ?? "").trim().slice(0, 100);
+    if (q !== "") {
+      const like = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
+      where.push(
+        `(t.video_id = ? OR t.title LIKE ? ESCAPE '\\' OR r.original_title LIKE ? ESCAPE '\\'
+          OR r.channel LIKE ? ESCAPE '\\')`,
+      );
+      params.push(q, like, like, like);
+    }
+    const from = `FROM titles t LEFT JOIN runs r
+      ON r.id = (SELECT MAX(id) FROM runs WHERE video_id = t.video_id)`;
+    const clause = (parts: string[]): string =>
+      parts.length > 0 ? `WHERE ${parts.join(" AND ")}` : "";
+    const total = sql
+      .exec<{ n: number }>(`SELECT COUNT(*) AS n ${from} ${clause(where)}`, ...params)
+      .one().n;
+
+    const cursor = /^(\d{1,12})\.([A-Za-z0-9_-]{11})$/.exec(args.before ?? "");
+    if (cursor !== null) {
+      const at = Number(cursor[1]);
+      where.push("(t.updated_at < ? OR (t.updated_at = ? AND t.video_id < ?))");
+      params.push(at, at, cursor[2] ?? "");
+    }
+    const limit = Math.min(Math.max(Math.floor(args.limit) || 50, 1), LIST_MAX);
+    const rows = sql
+      .exec<ListRow>(
+        `SELECT t.video_id, t.status, t.title, t.reason, t.detail, t.language, t.provider, t.model,
+           t.track, t.source, t.attempts, t.retry_after, t.created_at, t.updated_at,
+           r.id AS run_id, r.at AS run_at, r.origin AS run_origin, r.original_title, r.channel,
+           r.length_s, r.input_tokens, r.output_tokens, r.ms_total, r.ms_llm, r.llm_attempts,
+           r.transcript_chars, r.sampled
+         ${from} ${clause(where)} ORDER BY t.updated_at DESC, t.video_id DESC LIMIT ?`,
+        ...params,
+        limit + 1,
+      )
+      .toArray();
+    const page = rows.slice(0, limit);
+    const last = page[page.length - 1];
+    return {
+      videos: page.map((row) => ({
+        videoId: row.video_id,
+        ...currentAnswer(row),
+        run:
+          row.run_id === null
+            ? null
+            : {
+                id: row.run_id,
+                at: row.run_at ?? 0,
+                origin: row.run_origin ?? "ondemand",
+                originalTitle: row.original_title,
+                channel: row.channel,
+                lengthSeconds: row.length_s,
+                inputTokens: row.input_tokens,
+                outputTokens: row.output_tokens,
+                msTotal: row.ms_total,
+                msLlm: row.ms_llm,
+                llmAttempts: row.llm_attempts,
+                transcriptChars: row.transcript_chars,
+                sampled: row.sampled === null ? null : row.sampled === 1,
+              },
+      })),
+      total,
+      next:
+        rows.length > limit && last !== undefined ? `${last.updated_at}.${last.video_id}` : null,
+    };
+  }
+
+  /** One video: its stored answer, its place in the queue and its latest runs. */
+  async getVideo(videoId: string): Promise<VideoDetail | null> {
+    const sql = this.ctx.storage.sql;
+    const row = getRow(sql, videoId);
+    const queue = sql
+      .exec<WantedRow>(
+        `SELECT video_id, origin, not_before, leased_until, attempts, created_at
+         FROM wanted WHERE video_id = ?`,
+        videoId,
+      )
+      .toArray()[0];
+    const runs = sql
+      .exec<RunRow>(
+        "SELECT * FROM runs WHERE video_id = ? ORDER BY id DESC LIMIT ?",
+        videoId,
+        RUNS_SHOWN,
+      )
+      .toArray();
+    if (row === null && queue === undefined && runs.length === 0) return null;
+    return {
+      videoId,
+      current: row === null ? null : currentAnswer(row),
+      queue:
+        queue === undefined
+          ? null
+          : {
+              origin: queue.origin,
+              notBefore: queue.not_before,
+              leasedUntil: queue.leased_until,
+              attempts: queue.attempts,
+              createdAt: queue.created_at,
+            },
+      runs: runs.map(runDetail),
+    };
+  }
+
+  /** The wanted queue in the order a fetcher is given it. */
+  async listQueue(limit: number): Promise<{ queue: QueueRow[]; total: number }> {
+    const sql = this.ctx.storage.sql;
+    const rows = sql
+      .exec<WantedRow>(
+        `SELECT video_id, origin, not_before, leased_until, attempts, created_at FROM wanted
+         ORDER BY ${QUEUE_ORDER} LIMIT ?`,
+        Math.min(Math.max(Math.floor(limit) || LIST_MAX, 1), LIST_MAX),
+      )
+      .toArray();
+    return {
+      queue: rows.map((r) => ({
+        videoId: r.video_id,
+        origin: r.origin,
+        notBefore: r.not_before,
+        leasedUntil: r.leased_until,
+        attempts: r.attempts,
+        createdAt: r.created_at,
+      })),
+      total: sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM wanted").one().n,
+    };
+  }
+
+  /** Runs, tokens and timings by UTC day and by model, from the run table. */
+  async usage(now: number, days: number): Promise<Usage> {
+    const sql = this.ctx.storage.sql;
+    const span = Math.min(Math.max(Math.floor(days) || 14, 1), 90);
+    const since = windowStart(now, DAY) - (span - 1) * DAY;
+    const dayRows = sql
+      .exec<{
+        day: number;
+        runs: number;
+        ok: number;
+        nones: number;
+        errors: number;
+        supplied: number;
+        input_tokens: number;
+        output_tokens: number;
+      }>(
+        `SELECT at - at % 86400 AS day, COUNT(*) AS runs,
+           COALESCE(SUM(outcome = 'ok'), 0) AS ok, COALESCE(SUM(outcome = 'none'), 0) AS nones,
+           COALESCE(SUM(outcome = 'error'), 0) AS errors,
+           COALESCE(SUM(source = 'supplied'), 0) AS supplied,
+           COALESCE(SUM(input_tokens), 0) AS input_tokens,
+           COALESCE(SUM(output_tokens), 0) AS output_tokens
+         FROM runs WHERE at >= ? GROUP BY day ORDER BY day DESC`,
+        since,
+      )
+      .toArray();
+    const modelRows = sql
+      .exec<{
+        provider: string;
+        model: string;
+        runs: number;
+        ok: number;
+        input_tokens: number;
+        output_tokens: number;
+      }>(
+        `SELECT provider, model, COUNT(*) AS runs, COALESCE(SUM(outcome = 'ok'), 0) AS ok,
+           COALESCE(SUM(input_tokens), 0) AS input_tokens,
+           COALESCE(SUM(output_tokens), 0) AS output_tokens
+         FROM runs WHERE at >= ? AND provider IS NOT NULL AND model IS NOT NULL
+         GROUP BY provider, model ORDER BY runs DESC, provider, model`,
+        since,
+      )
+      .toArray();
+    const timed = sql
+      .exec<{
+        day: number;
+        ms_total: number | null;
+        ms_llm: number | null;
+        provider: string | null;
+        model: string | null;
+      }>(
+        `SELECT at - at % 86400 AS day, ms_total, ms_llm, provider, model FROM runs
+         WHERE at >= ? AND outcome = 'ok' ORDER BY id DESC LIMIT ?`,
+        since,
+        USAGE_ROWS_MAX,
+      )
+      .toArray();
+    const total = new Map<number, number[]>();
+    const llmByDay = new Map<number, number[]>();
+    const llmByModel = new Map<string, number[]>();
+    const push = <K>(map: Map<K, number[]>, key: K, value: number | null): void => {
+      if (value === null) return;
+      const list = map.get(key);
+      if (list === undefined) map.set(key, [value]);
+      else list.push(value);
+    };
+    for (const t of timed) {
+      push(total, t.day, t.ms_total);
+      push(llmByDay, t.day, t.ms_llm);
+      push(llmByModel, `${t.provider ?? ""}|${t.model ?? ""}`, t.ms_llm);
+    }
+    return {
+      days: dayRows.map((d) => ({
+        day: d.day,
+        runs: d.runs,
+        ok: d.ok,
+        none: d.nones,
+        errors: d.errors,
+        supplied: d.supplied,
+        inputTokens: d.input_tokens,
+        outputTokens: d.output_tokens,
+        msP50: percentile(total.get(d.day), 0.5),
+        msP90: percentile(total.get(d.day), 0.9),
+        llmMsP50: percentile(llmByDay.get(d.day), 0.5),
+      })),
+      models: modelRows.map((m) => ({
+        provider: m.provider,
+        model: m.model,
+        runs: m.runs,
+        ok: m.ok,
+        inputTokens: m.input_tokens,
+        outputTokens: m.output_tokens,
+        llmMsP50: percentile(llmByModel.get(`${m.provider}|${m.model}`), 0.5),
+      })),
+    };
   }
 }
 
@@ -879,6 +1233,253 @@ export class Store extends DurableObject<Env> {
 
 function windowStart(now: number, span: number): number {
   return now - (now % span);
+}
+
+function dayCounts(sql: SqlStorage, day: number): DayCounts {
+  return {
+    generations: counter(sql, "g:gen:day", day),
+    reads: counter(sql, "g:read:day", day),
+    supplied: {
+      supplier: counter(sql, "g:sup:supplier:day", day),
+      fetcher: counter(sql, "g:sup:fetcher:day", day),
+    },
+  };
+}
+
+function percentile(values: number[] | undefined, p: number): number | null {
+  if (values === undefined || values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  // Nearest rank: the 90th percentile of ten values is the ninth, not the largest.
+  return sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)] ?? null;
+}
+
+type ListRow = TitleRow & {
+  run_id: number | null;
+  run_at: number | null;
+  run_origin: string | null;
+  original_title: string | null;
+  channel: string | null;
+  length_s: number | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  ms_total: number | null;
+  ms_llm: number | null;
+  llm_attempts: number | null;
+  transcript_chars: number | null;
+  sampled: number | null;
+};
+
+type WantedRow = {
+  video_id: string;
+  origin: string;
+  not_before: number;
+  leased_until: number;
+  attempts: number;
+  created_at: number;
+};
+
+type RunRow = {
+  id: number;
+  video_id: string;
+  at: number;
+  origin: string;
+  source: string;
+  outcome: string;
+  reason: string | null;
+  detail: string | null;
+  title: string | null;
+  community: string | null;
+  original_title: string | null;
+  channel: string | null;
+  channel_id: string | null;
+  length_s: number | null;
+  views: number | null;
+  language: string | null;
+  track: string | null;
+  transcript: string | null;
+  transcript_chars: number | null;
+  speech_chars: number | null;
+  sampled: number | null;
+  provider: string | null;
+  model: string | null;
+  prompt_version: number | null;
+  llm_attempts: number | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  ms_total: number | null;
+  ms_read: number | null;
+  ms_llm: number | null;
+  steps: string | null;
+};
+
+function currentAnswer(
+  row: Pick<
+    TitleRow,
+    | "status"
+    | "title"
+    | "reason"
+    | "detail"
+    | "language"
+    | "provider"
+    | "model"
+    | "track"
+    | "source"
+    | "attempts"
+    | "retry_after"
+    | "created_at"
+    | "updated_at"
+  >,
+): CurrentAnswer {
+  return {
+    status: row.status === "ok" || row.status === "none" ? row.status : "pending",
+    title: row.title,
+    reason: row.reason,
+    detail: row.detail,
+    language: row.language,
+    provider: row.provider,
+    model: row.model,
+    track: row.track,
+    source: row.source,
+    attempts: row.attempts,
+    retryAfter: row.retry_after,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function parseSteps(raw: string | null): LlmStep[] {
+  if (raw === null) return [];
+  try {
+    const value: unknown = JSON.parse(raw);
+    return Array.isArray(value) ? (value as LlmStep[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function runDetail(row: RunRow): RunDetail {
+  return {
+    id: row.id,
+    at: row.at,
+    origin: row.origin,
+    source: row.source,
+    outcome: row.outcome === "ok" || row.outcome === "none" ? row.outcome : "error",
+    reason: row.reason,
+    detail: row.detail,
+    title: row.title,
+    community: row.community,
+    promptVersion: row.prompt_version,
+    video:
+      row.original_title === null
+        ? null
+        : {
+            title: row.original_title,
+            channel: row.channel ?? "",
+            channelId: row.channel_id ?? "",
+            lengthSeconds: row.length_s ?? 0,
+            viewCount: row.views,
+          },
+    transcript:
+      row.transcript_chars === null
+        ? null
+        : {
+            text: row.transcript,
+            chars: row.transcript_chars,
+            speechChars: row.speech_chars ?? 0,
+            sampled: row.sampled === 1,
+            language: row.language ?? "",
+            track: row.track ?? "",
+          },
+    llm:
+      row.llm_attempts === null && row.provider === null
+        ? null
+        : {
+            provider: row.provider,
+            model: row.model,
+            attempts: row.llm_attempts,
+            inputTokens: row.input_tokens,
+            outputTokens: row.output_tokens,
+            steps: parseSteps(row.steps),
+          },
+    ms: { total: row.ms_total, read: row.ms_read, llm: row.ms_llm },
+  };
+}
+
+/**
+ * Keeps what one run learned. Nothing about a video that is not known to be public is kept:
+ * the pipeline only sends details once the eligibility check passed, and this drops them
+ * again for the two verdicts reached before that check.
+ */
+function insertRun(
+  sql: SqlStorage,
+  run: RunRecord,
+  meta: {
+    videoId: string;
+    now: number;
+    origin: string;
+    source: TitleSource;
+    promptVersion: number;
+    outcome: "ok" | "none" | "error";
+    reason?: string;
+    detail?: string;
+    title?: string;
+  },
+): void {
+  const keep = !(
+    meta.outcome === "none" &&
+    (meta.reason === "ineligible" || meta.reason === "community")
+  );
+  const video = keep ? run.video : undefined;
+  const transcript = keep ? run.transcript : undefined;
+  const llm = run.llm;
+  sql.exec(
+    `INSERT INTO runs (video_id, at, origin, source, outcome, reason, detail, title, community,
+       original_title, channel, channel_id, length_s, views, language, track, transcript,
+       transcript_chars, speech_chars, sampled, provider, model, prompt_version, llm_attempts,
+       input_tokens, output_tokens, ms_total, ms_read, ms_llm, steps)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    meta.videoId,
+    meta.now,
+    meta.origin,
+    meta.source,
+    meta.outcome,
+    meta.reason ?? null,
+    meta.detail === undefined ? null : meta.detail.slice(0, DETAIL_MAX),
+    meta.title ?? null,
+    run.community,
+    video === undefined ? null : video.title.slice(0, TITLE_MAX),
+    video === undefined ? null : video.channel.slice(0, TITLE_MAX),
+    video === undefined ? null : video.channelId.slice(0, 64),
+    video === undefined ? null : video.lengthSeconds,
+    video?.viewCount ?? null,
+    transcript?.language ?? null,
+    transcript?.track ?? null,
+    transcript === undefined ? null : transcript.text.slice(0, TRANSCRIPT_MAX),
+    transcript === undefined ? null : transcript.text.length,
+    transcript?.speechChars ?? null,
+    transcript === undefined ? null : transcript.sampled ? 1 : 0,
+    llm?.provider ?? null,
+    llm?.model ?? null,
+    meta.promptVersion,
+    llm?.attempts ?? null,
+    llm?.inputTokens ?? null,
+    llm?.outputTokens ?? null,
+    Math.round(run.msTotal),
+    Math.round(run.msRead),
+    run.msLlm === undefined ? null : Math.round(run.msLlm),
+    llm?.steps === undefined ? null : JSON.stringify(llm.steps),
+  );
+}
+
+/** Drops transcript text past its keep time, at most once an hour. The rest of the run stays. */
+function pruneRuns(sql: SqlStorage, now: number, transcriptDays: number): void {
+  if (now - kvNumber(sql, "runs_pruned_at") < HOUR) return;
+  sql.exec(
+    "UPDATE runs SET transcript = NULL WHERE transcript IS NOT NULL AND at < ?",
+    now - Math.max(transcriptDays, 0) * DAY,
+  );
+  sql.exec("DELETE FROM runs WHERE at < ?", now - RUNS_KEEP_DAYS * DAY);
+  setKv(sql, "runs_pruned_at", String(now));
 }
 
 function authenticate(sql: SqlStorage, tokenHash: string | null, publicMode: boolean): Auth {
@@ -1058,8 +1659,8 @@ function claim(sql: SqlStorage, videoId: string, key: string, now: number): void
 
 /**
  * Adds videos to the queue unless they are queued, being generated, or already have an
- * answer. When the queue is full an on-demand video makes room by evicting the oldest push
- * or feed one; push and feed videos are dropped instead.
+ * answer. When the queue is full an on-demand or operator-asked video makes room by evicting
+ * the oldest push or feed one; push and feed videos are dropped instead.
  */
 function enqueue(
   sql: SqlStorage,
@@ -1079,10 +1680,11 @@ function enqueue(
     }
     const size = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM wanted").one().n;
     if (size >= max) {
-      if (origin !== "ondemand") continue;
+      if (origin !== "ondemand" && origin !== "admin") continue;
       const victim = sql
         .exec<{ video_id: string }>(
-          "SELECT video_id FROM wanted WHERE origin != 'ondemand' ORDER BY created_at, video_id LIMIT 1",
+          `SELECT video_id FROM wanted WHERE origin IN ('push', 'feed')
+           ORDER BY created_at, video_id LIMIT 1`,
         )
         .toArray()[0];
       if (victim === undefined) continue;
@@ -1101,8 +1703,19 @@ function enqueue(
   return added;
 }
 
+/** Whether an asked-for video fits: a free place, or a look-ahead row that can make way. */
+function hasRoom(sql: SqlStorage, max: number): boolean {
+  if (sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM wanted").one().n < max) return true;
+  return (
+    sql.exec("SELECT 1 FROM wanted WHERE origin IN ('push', 'feed') LIMIT 1").toArray().length > 0
+  );
+}
+
+/** Operator-asked videos first, then on-demand ones, then the rest; oldest first in each. */
+const QUEUE_ORDER = "(origin = 'admin') DESC, (origin = 'ondemand') DESC, created_at, video_id";
+
 /**
- * Leases up to `limit` due videos, on-demand ones first and oldest first. A lease that ends
+ * Leases up to `limit` due videos in queue order. A lease that ends
  * without an answer leaves the video due again only after 10 min x 2^(attempts - 1), so a
  * client that keeps no memory of what it refused cannot be asked for the same video in a loop.
  */
@@ -1110,7 +1723,7 @@ function leaseDue(sql: SqlStorage, now: number, limit: number, leaseSec: number)
   const due = sql
     .exec<{ video_id: string; attempts: number }>(
       `SELECT video_id, attempts FROM wanted WHERE not_before <= ? AND leased_until <= ?
-       ORDER BY (origin = 'ondemand') DESC, created_at, video_id LIMIT ?`,
+       ORDER BY ${QUEUE_ORDER} LIMIT ?`,
       now,
       now,
       limit,

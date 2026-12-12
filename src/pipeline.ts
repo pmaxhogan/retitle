@@ -6,6 +6,7 @@ import type {
   PipelineOutcome,
   PlayerResult,
   Provider,
+  RunRecord,
   SuppliedVideo,
   SupplyData,
   TitleSource,
@@ -30,6 +31,8 @@ export interface PipelineDeps {
   skipCommunityCheck?: boolean;
   /** Set by `prepare` when YouTube answered the player request (anything but a bot check or error). */
   probe?: { playerOk: boolean };
+  /** Filled in when the run ends, for the operator's console. */
+  trace?: { run?: RunRecord };
 }
 
 export type Stopped = { reason: string; detail: string };
@@ -48,6 +51,8 @@ export type Prepared =
       community: CommunityState | "skipped";
       info?: VideoInfo;
       outcome: PipelineOutcome;
+      /** The video passed the eligibility check (it is public), so its details may be kept. */
+      cleared?: true;
     };
 
 function none(
@@ -118,24 +123,36 @@ export async function prepare(videoId: string, deps: PipelineDeps): Promise<Prep
   }
 
   const track = deps.youtube.pickTrack(info.captionTracks);
-  if (track === null) {
-    return { kind: "stop", community, info, outcome: none("no_transcript", "no_track", 15 * MIN) };
-  }
+  if (track === null) return noTranscript(community, info, "no_track");
 
   const fetched = await deps.youtube.fetchTranscript(track, deps.fetchFn);
-  if (fetched.kind === "empty") {
+  if (fetched.kind === "empty") return noTranscript(community, info, "empty_track");
+  if (fetched.kind === "error") {
     return {
       kind: "stop",
       community,
       info,
-      outcome: none("no_transcript", "empty_track", 15 * MIN),
+      outcome: { kind: "error", message: fetched.message },
+      cleared: true,
     };
-  }
-  if (fetched.kind === "error") {
-    return { kind: "stop", community, info, outcome: { kind: "error", message: fetched.message } };
   }
 
   return fromSegments(community, info, track, fetched.segments, deps);
+}
+
+/** An eligible video with no usable captions. */
+function noTranscript(
+  community: CommunityState | "skipped",
+  info: VideoInfo,
+  detail: "no_track" | "empty_track",
+): Prepared {
+  return {
+    kind: "stop",
+    community,
+    info,
+    outcome: none("no_transcript", detail, 15 * MIN),
+    cleared: true,
+  };
 }
 
 /** Step 7, shared by the server's own reads and supplied data: is there enough speech? */
@@ -153,6 +170,7 @@ function fromSegments(
       community,
       info,
       outcome: none("declined", "thin_transcript", 30 * DAY),
+      cleared: true,
     };
   }
   return { kind: "ready", community, info, track, transcript };
@@ -216,17 +234,8 @@ export async function prepareSupplied(
     };
   }
   const track = deps.youtube.pickTrack(info.captionTracks);
-  if (track === null) {
-    return { kind: "stop", community, info, outcome: none("no_transcript", "no_track", 15 * MIN) };
-  }
-  if (supply.segments.length === 0) {
-    return {
-      kind: "stop",
-      community,
-      info,
-      outcome: none("no_transcript", "empty_track", 15 * MIN),
-    };
-  }
+  if (track === null) return noTranscript(community, info, "no_track");
+  if (supply.segments.length === 0) return noTranscript(community, info, "empty_track");
   return fromSegments(community, info, track, supply.segments, deps);
 }
 
@@ -255,31 +264,65 @@ async function conclude(
   let model: string | undefined;
   let track: string | undefined;
   let chars: number | undefined;
+  const record: RunRecord = { msTotal: 0, msRead: 0, community: "unknown" };
 
   try {
     const prepared = await run();
+    record.msRead = Date.now() - started;
+    record.community = prepared.community;
+    // Details are kept only once the video is known to be public.
+    const info = prepared.kind === "ready" || prepared.cleared === true ? prepared.info : undefined;
+    if (info !== undefined) {
+      record.video = {
+        title: info.title,
+        channel: info.author,
+        channelId: info.channelId,
+        lengthSeconds: info.lengthSeconds,
+        viewCount: info.viewCount,
+      };
+    }
     if (prepared.kind === "stop") {
       outcome = prepared.outcome;
     } else {
-      const { info, transcript } = prepared;
+      const { transcript } = prepared;
       track = prepared.track.kind;
       chars = transcript.text.length;
+      record.transcript = {
+        text: transcript.text,
+        speechChars: transcript.speechChars,
+        sampled: transcript.sampled,
+        language: prepared.track.languageCode,
+        track: prepared.track.kind,
+      };
+      const asked = Date.now();
       const result = await deps.llm.generateTitle(
         {
           transcript: transcript.text,
           sampled: transcript.sampled,
           language: prepared.track.languageCode,
-          lengthSeconds: info.lengthSeconds,
-          originalTitle: info.title,
-          channel: info.author,
-          keywords: info.keywords,
-          description: info.shortDescription,
+          lengthSeconds: prepared.info.lengthSeconds,
+          originalTitle: prepared.info.title,
+          channel: prepared.info.author,
+          keywords: prepared.info.keywords,
+          description: prepared.info.shortDescription,
         },
         deps.providers,
       );
-      if (result.kind === "ok") {
+      record.msLlm = Date.now() - asked;
+      const last = result.steps?.[result.steps.length - 1];
+      if (result.kind !== "error") {
         provider = result.provider;
         model = result.model;
+      }
+      record.llm = {
+        provider: provider ?? last?.provider,
+        model: model ?? last?.model,
+        attempts: result.attempts,
+        inputTokens: result.inputTokens,
+        outputTokens: result.outputTokens,
+        steps: result.steps,
+      };
+      if (result.kind === "ok") {
         outcome = {
           kind: "ok",
           title: result.title,
@@ -289,8 +332,6 @@ async function conclude(
           track: prepared.track.kind,
         };
       } else if (result.kind === "declined") {
-        provider = result.provider;
-        model = result.model;
         outcome = none("declined", result.reason, 30 * DAY);
       } else {
         outcome = none("failed", result.message, 5 * MIN);
@@ -300,7 +341,10 @@ async function conclude(
     outcome = { kind: "error", message: error instanceof Error ? error.message : String(error) };
   }
 
-  logRun(outcome, Date.now() - started, { source, provider, model, track, chars });
+  record.msTotal = Date.now() - started;
+  if (record.msRead === 0) record.msRead = record.msTotal;
+  if (deps.trace !== undefined) deps.trace.run = record;
+  logRun(outcome, record.msTotal, { source, provider, model, track, chars });
   return outcome;
 }
 
