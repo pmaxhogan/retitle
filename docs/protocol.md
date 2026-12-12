@@ -4,6 +4,12 @@ A client asks retitle for a title only after it has checked DeArrow itself and f
 no community title. retitle never returns DeArrow data and never submits anything to
 DeArrow.
 
+One kind of client cannot make that check: DeArrow's API terms cover every client except
+browser extensions. A browser extension therefore asks retitle without it and relies on
+two things: the server makes the same check before it writes a title and answers `none`
+with reason `community`, and the DeArrow extension, when the user has it, shows the
+community title itself.
+
 All responses are JSON. Times are Unix seconds.
 
 ## Authentication
