@@ -535,6 +535,9 @@ function describeForce(out) {
   if (out.started === "paused") {
     return { kind: "err", waiting: false, text: "Paused: today's budget is used up." + (isNum(out.retryAfter) ? " Try again " + timeAndRel(out.retryAfter) + "." : "") };
   }
+  if (out.started === "full") {
+    return { kind: "err", waiting: false, text: "The queue is full of videos people asked for, so this one was not added and its stored answer was kept." + (isNum(out.retryAfter) ? " Try again " + timeAndRel(out.retryAfter) + "." : "") };
+  }
   return { kind: "warn", waiting: false, text: "Unexpected answer: " + JSON.stringify(out) };
 }
 

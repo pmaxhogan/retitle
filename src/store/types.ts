@@ -276,7 +276,10 @@ export type ForceResult =
   /** The server may not read YouTube now; the video is first in line for a fetcher. */
   | { kind: "queued"; why: "breaker" | "pacing" }
   | { kind: "inflight" }
-  | { kind: "paused"; retryAfterSec: number };
+  /** The day's budget is used. */
+  | { kind: "paused"; retryAfterSec: number }
+  /** The queue holds nothing but asked-for videos, so there is no room to make. */
+  | { kind: "full"; retryAfterSec: number };
 
 export interface UsageDay {
   /** Start of the UTC day. */

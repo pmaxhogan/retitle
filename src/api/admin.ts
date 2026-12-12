@@ -181,8 +181,8 @@ async function force(c: Ctx): Promise<Response> {
   const started = await getStore(c.env).force(videoId, now, genLimits(c.env));
   if (started.kind === "queued") return json({ videoId, started: "queued", why: started.why });
   if (started.kind === "inflight") return json({ videoId, started: "inflight" });
-  if (started.kind === "paused") {
-    return json({ videoId, started: "paused", retryAfter: now + started.retryAfterSec });
+  if (started.kind === "paused" || started.kind === "full") {
+    return json({ videoId, started: started.kind, retryAfter: now + started.retryAfterSec });
   }
 
   // This request owns the generation: it must end in `finish`, even if we stop waiting.

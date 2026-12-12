@@ -961,7 +961,7 @@ export class Store extends DurableObject<Env> {
       const queued =
         sql.exec("SELECT 1 FROM wanted WHERE video_id = ?", videoId).toArray().length > 0;
       // A queue full of asked-for videos has no room to make: say so and keep the answer.
-      if (!queued && !hasRoom(sql, max)) return { kind: "paused", retryAfterSec: MINUTE };
+      if (!queued && !hasRoom(sql, max)) return { kind: "full", retryAfterSec: MINUTE };
       sql.exec("DELETE FROM titles WHERE video_id = ?", videoId);
       if (queued) {
         // A fetcher that holds the video right now keeps its lease; otherwise it is due at once.

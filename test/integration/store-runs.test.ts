@@ -728,12 +728,12 @@ describe("force: a full queue", () => {
     expect(queue.map((q) => q.videoId)).toEqual([vid(9), BLOCKED, vid(2)]);
   });
 
-  it("is paused for a minute, keeping the stored answer, when every row was asked for", async () => {
+  it("says full, to try again in a minute, keeping the stored answer, when every row was asked for", async () => {
     await generate(vid(5), ok("Kept title"));
     await openBreaker();
     await store().enqueueWanted([vid(3)], "ondemand", 0, NOW + 1, 2);
     expect(await store().force(vid(5), NOW + 5, { ...FORCE_LIMITS, wantedMax: 2 })).toEqual({
-      kind: "paused",
+      kind: "full",
       retryAfterSec: 60,
     });
     expect((await store().getVideo(vid(5)))?.current).toMatchObject({ title: "Kept title" });

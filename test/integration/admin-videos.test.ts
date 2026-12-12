@@ -855,6 +855,17 @@ describe("force: the server reads the video", () => {
     expect(await store().peek(ID, NOW)).toBeNull();
   });
 
+  it("answers full, keeping the stored answer, when the queue holds only asked-for videos", async () => {
+    const youtube = botCheck();
+    const h = harness({ youtube });
+    await force(h, ID2, { WANTED_MAX: "2" }); // opens the breaker and leaves one admin row
+    await store().enqueueWanted([ID3], "ondemand", 0, NOW, 2);
+    const { res, json } = await force(h, ID, { WANTED_MAX: "2" });
+    expect(res.status).toBe(200);
+    expect(json).toEqual({ videoId: ID, started: "full", retryAfter: NOW + 60 });
+    expect((await store().listQueue(5)).queue.map((q) => q.videoId)).toEqual([ID2, ID3]);
+  });
+
   it("queues with why pacing when the minute's reads are used up", async () => {
     const h = harness();
     await force(h, ID2, { YT_FETCH_PER_MIN: "1" });
