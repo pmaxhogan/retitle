@@ -106,6 +106,7 @@ const ROUTES: [string, string, number][] = [
   ["GET", `/api/videos/${ID}`, 404],
   ["GET", "/api/queue", 200],
   ["POST", "/api/force", 400],
+  ["POST", "/api/breaker/close", 200],
 ];
 const OTHER_METHOD: Record<string, string[]> = {
   "GET /api/usage": ["POST", "PUT", "DELETE"],
@@ -113,6 +114,7 @@ const OTHER_METHOD: Record<string, string[]> = {
   [`GET /api/videos/${ID}`]: ["POST", "PUT", "DELETE"],
   "GET /api/queue": ["POST", "PUT", "DELETE"],
   "POST /api/force": ["GET", "PUT", "DELETE"],
+  "POST /api/breaker/close": ["GET", "PUT", "DELETE"],
 };
 
 describe("new routes: authentication", () => {
@@ -842,6 +844,36 @@ describe("force: the server reads the video", () => {
     expect(h.youtube.calls).toEqual([]);
     expect(h.dearrow.calls).toEqual([]);
     expect(await runsOf()).toEqual([]);
+  });
+
+  it("closes an open breaker when told to, keeping the streak, and says so once", async () => {
+    const youtube = botCheck();
+    const h = harness({ youtube });
+    await force(h, ID);
+    expect((await store().stats(NOW)).breaker).toMatchObject({ open: true, consecutive: 1 });
+
+    const first = await call(h.deps, asAdmin("POST", "/api/breaker/close"));
+    expect(first.res.status).toBe(200);
+    expect(await body(first.res)).toEqual({
+      closed: true,
+      breaker: { open: false, until: NOW, consecutive: 1 },
+    });
+    const again = await call(h.deps, asAdmin("POST", "/api/breaker/close"));
+    expect(await body(again.res)).toEqual({
+      closed: false,
+      breaker: { open: false, until: NOW, consecutive: 1 },
+    });
+
+    // The next force reads YouTube again; blocked a second time, the wait is twice as long.
+    const reads = youtube.calls.length;
+    const { json } = await force(h, ID2);
+    expect(json["started"]).toBe("server");
+    expect(youtube.calls.length).toBeGreaterThan(reads);
+    expect((await store().stats(NOW)).breaker).toEqual({
+      open: true,
+      until: NOW + 20 * 60,
+      consecutive: 2,
+    });
   });
 
   it("answers paused, with the start of the next UTC day, when the day's budget is used", async () => {

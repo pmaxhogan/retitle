@@ -60,6 +60,9 @@ Deploys happen on push to main through Workers Builds. Never run `wrangler deplo
   address. A bot check is not a run and is never recorded.
 - The admin "Generate now" sets the stored answer and its backoff aside and nothing else.
   It must never skip the community check, the eligibility check, the breaker or the budget.
+- Only the operator's "Close now" may end the breaker's wait early, and it keeps the
+  streak: the server probes with one video and a block straight after doubles the wait.
+  No code path may clear the streak except a read that succeeded.
 - Every HTML page is sent with `Cache-Control: no-store, no-transform`. Without
   `no-transform` Cloudflare adds its analytics script to the page (it copies the page's
   nonce, so the content policy does not stop it) and that script reports the address of

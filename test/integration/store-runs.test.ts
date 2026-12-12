@@ -714,6 +714,50 @@ describe("force: other states", () => {
   });
 });
 
+describe("closing the breaker by hand", () => {
+  it("ends the wait, keeps the streak, and is a no-op on a closed breaker", async () => {
+    expect(await store().closeBreaker(NOW)).toBe(false);
+    await openBreaker();
+    expect((await store().stats(NOW + 5)).breaker).toEqual({
+      open: true,
+      until: NOW + 10 * MIN,
+      consecutive: 1,
+    });
+    expect(await store().closeBreaker(NOW + 5)).toBe(true);
+    expect((await store().stats(NOW + 5)).breaker).toEqual({
+      open: false,
+      until: NOW + 5,
+      consecutive: 1,
+    });
+    expect(await store().closeBreaker(NOW + 6)).toBe(false);
+  });
+
+  it("lets the server read again, one video at a time until a read succeeds", async () => {
+    await openBreaker();
+    await store().enqueueWanted([vid(1), vid(2)], "ondemand", 0, NOW);
+    expect(await store().force(vid(9), NOW + 5, FORCE_LIMITS)).toMatchObject({ kind: "queued" });
+    await store().closeBreaker(NOW + 5);
+    expect(await store().force(vid(8), NOW + 6, FORCE_LIMITS)).toEqual({ kind: "go" });
+    expect(await store().serverBatch(NOW + 6, 5, FORCE_LIMITS)).toEqual([vid(9)]);
+  });
+
+  it("backs off for twice as long when the read straight after is blocked too", async () => {
+    await openBreaker();
+    await store().closeBreaker(NOW + 5);
+    await store().finish({
+      videoId: vid(1),
+      outcome: { kind: "blocked" },
+      now: NOW + 10,
+      promptVersion: 3,
+    });
+    expect((await store().stats(NOW + 10)).breaker).toEqual({
+      open: true,
+      until: NOW + 10 + 20 * MIN,
+      consecutive: 2,
+    });
+  });
+});
+
 describe("force: a full queue", () => {
   it("makes room by dropping the oldest look-ahead row, and never grows past the limit", async () => {
     await openBreaker(); // leaves one on-demand row

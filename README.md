@@ -141,6 +141,9 @@ new uploads are queued ahead of time. Until `ADMIN_TOKEN` or the Access pair is 
   answer and its retry wait aside and nothing else: a video with a community title, an
   unlisted video or a blocked server gets the same answer as always. When the server cannot
   read YouTube the video goes to the front of the waiting list for a fetcher.
+- Close now, in the breaker card while the breaker is open: ends the wait after a bot
+  check so the server tries YouTube again with the next video. The count of blocks in a
+  row stays, so if that read is blocked too the next wait is twice as long.
 - Tokens: create, change the role of, and revoke invite tokens.
 
 To put it behind Cloudflare Access, create a self-hosted Access application for

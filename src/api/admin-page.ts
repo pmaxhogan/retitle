@@ -377,6 +377,32 @@ async function loadOverview(r, seq) {
   }
 }
 
+function breakerCard(br) {
+  const box = card("YouTube breaker", [
+    ["State", br.open ? "open until " + timeAndRel(br.until) : "closed", br.open ? "bad" : "good"],
+    ["Failure streak", num(br.consecutive)],
+  ]);
+  if (!br.open) return box;
+  const button = h("button", { type: "button", onclick: async () => {
+    button.disabled = true;
+    try {
+      const out = await api("/admin/api/breaker/close", "POST");
+      $("refresh").click();
+      show(out.closed
+        ? "Breaker closed. The server tries YouTube again with the next video."
+        : "The breaker was already closed.", out.closed ? "ok" : "warn");
+    } catch (e) {
+      button.disabled = false;
+      fail(e);
+    }
+  } }, "Close now");
+  box.append(
+    h("div", { class: "row" }, button),
+    h("p", { class: "muted" }, "Ends the wait early and keeps the streak: if YouTube blocks the next read too, the wait doubles."),
+  );
+  return box;
+}
+
 const GOOGLE_STALE_SEC = 36 * 3600;
 function googleRow(pre) {
   let text = num(pre.googleTokens);
@@ -435,10 +461,7 @@ function renderOverview(s, usage) {
       ["Feed", num(wanted.feed)],
       ["Leased now", num(wanted.leased)],
     ]),
-    card("YouTube breaker", [
-      ["State", br.open ? "open until " + timeAndRel(br.until) : "closed", br.open ? "bad" : "good"],
-      ["Failure streak", num(br.consecutive)],
-    ]),
+    breakerCard(br),
     card("Look-ahead", [
       ["Channels (manual)", num(chans.manual)],
       ["Channels (api)", num(chans.api)],

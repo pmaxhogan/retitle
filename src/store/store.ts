@@ -920,6 +920,17 @@ export class Store extends DurableObject<Env> {
     return stats;
   }
 
+  /**
+   * Ends the breaker's wait now, for the operator. The streak stays: the server probes with
+   * one video, and a block straight after backs off for longer than the wait cut short here.
+   */
+  async closeBreaker(now: number): Promise<boolean> {
+    const sql = this.ctx.storage.sql;
+    if (now >= kvNumber(sql, "breaker_until")) return false;
+    setKv(sql, "breaker_until", String(now));
+    return true;
+  }
+
   /** Removes everything kept about one video: its answer, its place in the queue, its runs. */
   async purge(videoId: string): Promise<boolean> {
     const sql = this.ctx.storage.sql;

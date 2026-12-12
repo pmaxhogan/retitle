@@ -152,6 +152,13 @@ export async function admin(c: Ctx, path: string): Promise<Response> {
     return force(c);
   }
 
+  if (path === "/api/breaker/close") {
+    if (method !== "POST") return errorJson(405, "method_not_allowed", { allow: "POST" });
+    const closed = await store.closeBreaker(now);
+    if (closed) console.log(JSON.stringify({ evt: "breaker_closed_by_operator" }));
+    return json({ closed, breaker: (await store.stats(now)).breaker });
+  }
+
   if (path === "/api/purge") {
     if (method !== "POST") return errorJson(405, "method_not_allowed", { allow: "POST" });
     const body = await readJsonObject(c.request, BODY_LIMIT);
