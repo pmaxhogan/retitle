@@ -125,9 +125,12 @@ new uploads are queued ahead of time. Until `ADMIN_TOKEN` or the Access pair is 
 The server makes one request to DeArrow and two to YouTube per generated title, and none
 for a lookup. It paces itself (`YT_FETCH_PER_MIN`), stops for a while when YouTube pushes
 back, and remembers negative answers. No part of it works around a bot check: not the
-server, not the fetcher, not a supplying client. Please keep those limits if you run an
-instance, and read the [DeArrow API terms](https://wiki.sponsor.ajay.app/w/API_Docs/DeArrow)
-before you open one to many people.
+server, not the fetcher, not a supplying client. The fetcher can be told to read over both
+the IPv4 and the IPv6 address of its own connection (`IP_FAMILIES=both`, off by default);
+each address keeps the same pace, and a bot check on either one still stops all of it.
+Please keep those limits if you run an instance, and read the
+[DeArrow API terms](https://wiki.sponsor.ajay.app/w/API_Docs/DeArrow) before you open one to
+many people.
 
 ## Development
 

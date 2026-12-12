@@ -10,10 +10,19 @@ export interface Config {
   idleSeconds: number;
   /** DEBUG=1: video ids may appear in the log. */
   debug: boolean;
+  /** IP_FAMILIES=both: YouTube requests alternate between IPv4 and IPv6. */
+  bothFamilies: boolean;
 }
+
+export type Family = 4 | 6;
 
 export interface Deps {
   fetchFn: FetchFn;
+  /**
+   * One fetch per address family, each of which only ever connects over that family. Used for
+   * YouTube requests when IP_FAMILIES=both; everything else goes through fetchFn.
+   */
+  familyFetch?: Record<Family, FetchFn>;
   /** Resolves after ms. Tests pass a fake that records the delay. */
   sleep: (ms: number) => Promise<void>;
   /** Milliseconds since the epoch. */
@@ -58,12 +67,16 @@ export const MAX_SEGMENTS = 12_000;
 export const BOT_BACKOFF_START_SECONDS = 30 * 60;
 export const BOT_BACKOFF_MAX_SECONDS = 6 * 60 * 60;
 export const AUTH_SLEEP_SECONDS = 10 * 60;
+/** This many failed reads in a row on one address family and it is rested. */
+export const FAMILY_ERROR_LIMIT = 3;
+export const FAMILY_REST_SECONDS = 30 * 60;
 /** Stop working a batch this long after leasing it (the reservation lasts 10 minutes). */
 export const LEASE_BUDGET_SECONDS = 9 * 60;
 const MAX_TEXT_UNITS = 500;
 const DEFAULT_RETRY_SECONDS = 300;
 const MAX_IDLE_SECONDS = 60 * 60;
 const SERVER_TIMEOUT_MS = 30_000;
+const FAMILY_CHECK_TIMEOUT_MS = 10_000;
 
 // ---------------------------------------------------------------- config
 
@@ -99,10 +112,17 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   const token = env.RETITLE_TOKEN?.trim();
   if (!token) throw new Error("RETITLE_TOKEN is required");
   const intervalSeconds = intSetting(env, "INTERVAL_SECONDS", 60, 20, 86_400);
+  const families = (env.IP_FAMILIES ?? "").trim().toLowerCase();
+  if (families !== "" && families !== "system" && families !== "both") {
+    throw new Error(`IP_FAMILIES must be "system" or "both", got "${env.IP_FAMILIES}"`);
+  }
+  const bothFamilies = families === "both";
+  // With both families in use the pause between videos is half the interval.
+  const shortestPause = bothFamilies ? intervalSeconds / 2 : intervalSeconds;
   // The server reserves leased videos for 10 minutes: never lease more than fit in 9.
   const batch = Math.min(
     intSetting(env, "BATCH", 5, 1, 20),
-    Math.max(1, Math.floor(LEASE_BUDGET_SECONDS / intervalSeconds)),
+    Math.max(1, Math.floor(LEASE_BUDGET_SECONDS / shortestPause)),
   );
   return {
     url: u.origin,
@@ -111,6 +131,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     batch,
     idleSeconds: intSetting(env, "IDLE_SECONDS", 60, 1, 86_400),
     debug: env.DEBUG === "1",
+    bothFamilies,
   };
 }
 
@@ -295,12 +316,14 @@ export function isGoneOrPrivate(status: string, reason: string): boolean {
   return status === "ERROR" || /private/i.test(reason);
 }
 
+/** `ytFetch` carries the two YouTube requests; the answer to the server uses deps.fetchFn. */
 export async function processVideo(
   cfg: Config,
   deps: Deps,
   videoId: string,
+  ytFetch: FetchFn = deps.fetchFn,
 ): Promise<ProcessResult> {
-  const player = await fetchPlayer(videoId, deps.fetchFn);
+  const player = await fetchPlayer(videoId, ytFetch);
   if (player.kind === "bot_check") return { outcome: "bot_check", playerOk: false };
   if (player.kind === "error") {
     if (cfg.debug) deps.log({ evt: "player_error", videoId, message: player.message });
@@ -320,7 +343,7 @@ export async function processVideo(
   if (!track) {
     return supplyBody(cfg, deps, buildSupply(videoId, player, null, []), "no_captions");
   }
-  const transcript = await fetchTranscript(track, deps.fetchFn);
+  const transcript = await fetchTranscript(track, ytFetch);
   if (transcript.kind === "error") {
     if (cfg.debug) deps.log({ evt: "transcript_error", videoId, message: transcript.message });
     // A 429 from the caption host is a request to slow down: treat it like a bot check.
@@ -336,6 +359,93 @@ export async function processVideo(
     buildSupply(videoId, player, usable ? track : null, segments),
     usable ? "supplied" : "no_captions",
   );
+}
+
+// ---------------------------------------------------------------- address families
+
+interface Families {
+  /** Checks each family that is not in use and whose rest is over. */
+  refresh(): Promise<void>;
+  /** The family for the next video and its fetch, or null to let the system pick. */
+  next(): { family: Family; fetchFn: FetchFn } | null;
+  /** Seconds to pause after a video. */
+  pauseSeconds(): number;
+  report(family: Family, r: ProcessResult): void;
+}
+
+/** True when the server's health page answers through this fetch: the family has a way out. */
+async function familyWorks(cfg: Config, fetchFn: FetchFn): Promise<boolean> {
+  try {
+    const res = await fetchFn(`${cfg.url}/healthz`, {
+      signal: AbortSignal.timeout(FAMILY_CHECK_TIMEOUT_MS),
+    });
+    await res.text();
+    return res.status === 200;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * IP_FAMILIES=both: videos alternate between IPv4 and IPv6, so each family still sees one
+ * video per interval while the fetcher reads two. This spreads the reading over the two kinds
+ * of address the connection already has; it is not a way past a bot check. A bot check on
+ * either family stops all reading for the usual backoff, and reading then resumes on the
+ * family that was checked, never on the other one instead.
+ */
+function makeFamilies(cfg: Config, deps: Deps): Families | null {
+  const fetchers = deps.familyFetch;
+  if (!cfg.bothFamilies || fetchers === undefined) return null;
+  const all: Family[] = [4, 6];
+  const restUntil: Record<Family, number> = { 4: 0, 6: 0 };
+  const errors: Record<Family, number> = { 4: 0, 6: 0 };
+  let active: Family[] = [];
+  let last: Family | null = null;
+  let checked: Family | null = null;
+  let announced = "";
+
+  const rest = (family: Family, why: "unreachable" | "errors"): void => {
+    active = active.filter((f) => f !== family);
+    restUntil[family] = deps.now() + FAMILY_REST_SECONDS * 1000;
+    errors[family] = 0;
+    // A family with no way out cannot be waited for.
+    if (checked === family) checked = null;
+    deps.log({ evt: "family_rest", family, why, minutes: FAMILY_REST_SECONDS / 60 });
+  };
+
+  return {
+    async refresh() {
+      for (const family of all) {
+        if (active.includes(family) || deps.now() < restUntil[family]) continue;
+        if (await familyWorks(cfg, fetchers[family])) active = [...active, family].sort();
+        else rest(family, "unreachable");
+      }
+      if (active.join() !== announced) {
+        announced = active.join();
+        deps.log({ evt: "families", active });
+      }
+    },
+    next() {
+      if (active.length === 0) return null;
+      const family =
+        checked !== null && active.includes(checked)
+          ? checked
+          : (active.find((f) => f !== last) ?? active[0]!);
+      last = family;
+      return { family, fetchFn: fetchers[family] };
+    },
+    pauseSeconds: () => cfg.intervalSeconds / Math.max(1, active.length),
+    report(family, r) {
+      if (r.outcome === "bot_check") {
+        checked = family;
+      } else if (r.playerOk) {
+        errors[family] = 0;
+        if (checked === family) checked = null;
+      } else if (r.outcome === "error" && ++errors[family] >= FAMILY_ERROR_LIMIT) {
+        rest(family, "errors");
+      }
+    },
+  };
 }
 
 // ---------------------------------------------------------------- the loop
@@ -360,16 +470,19 @@ export async function run(
     }
   };
   let botStreak = 0;
+  const families = makeFamilies(cfg, deps);
   deps.log({
     evt: "start",
     intervalSeconds: cfg.intervalSeconds,
     batch: cfg.batch,
     idleSeconds: cfg.idleSeconds,
+    families: families === null ? "system" : "both",
   });
 
   for (let loop = 0; loop < maxLoops && !stopped(); loop++) {
     try {
       const t0 = deps.now();
+      await families?.refresh();
       const lease = await leaseWanted(cfg, deps);
       if (lease.kind === "unauthorized") {
         deps.log({ evt: "unauthorized", where: "wanted", sleepSeconds: AUTH_SLEEP_SECONDS });
@@ -406,12 +519,17 @@ export async function run(
           break;
         }
         const v0 = deps.now();
-        const r = await processVideo(cfg, deps, id);
+        const via = families?.next() ?? null;
+        const r = await processVideo(cfg, deps, id, via?.fetchFn);
         const line: Record<string, unknown> = {
           evt: "video",
           outcome: r.outcome,
           ms: deps.now() - v0,
         };
+        if (via !== null) {
+          line.family = via.family;
+          families?.report(via.family, r);
+        }
         if (cfg.debug) line.videoId = id;
         deps.log(line);
         if (r.playerOk) botStreak = 0;
@@ -441,8 +559,8 @@ export async function run(
           await nap(s);
           break;
         }
-        // One YouTube video per interval, whatever happened to it.
-        await nap(cfg.intervalSeconds);
+        // One YouTube video per interval and address family, whatever happened to it.
+        await nap(families?.pauseSeconds() ?? cfg.intervalSeconds);
       }
       deps.log({ evt: "batch_done", leased: lease.videos.length, supplied, ms: deps.now() - t0 });
     } catch (e) {

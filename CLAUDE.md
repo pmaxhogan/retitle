@@ -44,8 +44,13 @@ Deploys happen on push to main through Workers Builds. Never run `wrangler deplo
 - Unlisted, private, live and upcoming videos are refused; a bot check from YouTube opens
   the breaker and is never cached as a per-video result.
 - Bump `PROMPT_VERSION` in `src/llm/index.ts` when the prompt or the validator changes.
-- A bot check is never worked around: no cookies, tokens, visitor data or other addresses.
-  The server answers `need` and a trusted client supplies the transcript instead.
+- A bot check is never worked around: no cookies, tokens or visitor data, and no moving to
+  another address to get past one. The server answers `need` and a trusted client supplies
+  the transcript instead.
+- The fetcher's `IP_FAMILIES=both` reads over IPv4 and IPv6 in turn, at the same pace per
+  family. Keep it that way round: a bot check on either family stops both, and reading
+  resumes on the family that was checked. `undici` (its connection pools) is the fetcher's
+  one runtime dependency and the only entry in `dependencies`; the Worker must not import it.
 - Supplied details are trusted only from a supplier or fetcher token, must carry
   `isCrawlable`, and are used only for a video the server is waiting for.
 - Nothing may link a channel or a video to a person: no user id on a channel row, coarse

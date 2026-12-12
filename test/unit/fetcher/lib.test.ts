@@ -13,8 +13,9 @@ import {
   thin,
   type Config,
   type Deps,
+  type Family,
 } from "../../../fetcher/lib.ts";
-import type { PlayerResult } from "../../../src/types.ts";
+import type { FetchFn, PlayerResult } from "../../../src/types.ts";
 
 function fixture(name: string): string {
   return readFileSync(new URL(`../../fixtures/${name}`, import.meta.url).pathname, "utf8");
@@ -34,6 +35,7 @@ const cfg: Config = {
   batch: 5,
   idleSeconds: 60,
   debug: false,
+  bothFamilies: false,
 };
 
 type Handler = (url: string, init?: RequestInit) => Response | Promise<Response>;
@@ -100,7 +102,18 @@ describe("readConfig", () => {
       batch: 5,
       idleSeconds: 60,
       debug: false,
+      bothFamilies: false,
     });
+  });
+  it("reads IP_FAMILIES, and fits the batch to the shorter pause it brings", () => {
+    const at = (IP_FAMILIES?: string) =>
+      readConfig({ ...base, INTERVAL_SECONDS: "120", BATCH: "20", IP_FAMILIES });
+    expect(at()).toMatchObject({ bothFamilies: false, batch: 4 });
+    expect(at("system")).toMatchObject({ bothFamilies: false, batch: 4 });
+    expect(at("both")).toMatchObject({ bothFamilies: true, batch: 9 });
+    expect(at(" Both ")).toMatchObject({ bothFamilies: true });
+    expect(() => at("6")).toThrow(/IP_FAMILIES/);
+    expect(() => at("ipv6")).toThrow(/IP_FAMILIES/);
   });
   it("reads every setting", () => {
     const c = readConfig({
@@ -631,5 +644,189 @@ describe("run", () => {
     await run(cfg, env.deps);
     expect(env.posted()).toHaveLength(1);
     expect(env.sleeps).toEqual([60_000]);
+  });
+});
+
+describe("run with IP_FAMILIES=both", () => {
+  const both: Config = { ...cfg, bothFamilies: true };
+  const ids = ["MMzDZi_nZFo", "4pNhtYrmY68", "dQw4w9WgXcQ", "9bZkp7q19f0", "kJQP7kiw5Fk"];
+  const lease: Handler = () => json({ videos: ids, retryAfter: 0 });
+  const good = () => json(fixture("player-no-captions.json"));
+
+  interface FamilyRoutes {
+    /** Answer of the server's health page through this family; throw for "no way out". */
+    healthz?: (family: Family) => Response;
+    player?: (family: Family) => Response;
+  }
+
+  /** makeEnv plus one recording fetch per family and a clock that sleeping moves forward. */
+  function familyEnv(routes: Parameters<typeof makeEnv>[0], fam: FamilyRoutes = {}) {
+    const env = makeEnv(routes);
+    let clock = 1_000_000;
+    const via: { family: Family; kind: "healthz" | "youtube" }[] = [];
+    const familyFetch =
+      (family: Family): FetchFn =>
+      async (url) => {
+        if (url === "https://retitle.example.com/healthz") {
+          via.push({ family, kind: "healthz" });
+          return fam.healthz?.(family) ?? json({ ok: true });
+        }
+        if (!url.includes("/youtubei/")) throw new Error(`unexpected family request to ${url}`);
+        via.push({ family, kind: "youtube" });
+        return fam.player?.(family) ?? good();
+      };
+    const deps: Deps = {
+      ...env.deps,
+      now: () => clock,
+      sleep: async (ms) => {
+        env.sleeps.push(ms);
+        clock += ms;
+      },
+      familyFetch: { 4: familyFetch(4), 6: familyFetch(6) },
+    };
+    const videos = () => env.logs.filter((l) => l.evt === "video").map((l) => l.family);
+    const events = (evt: string) => env.logs.filter((l) => l.evt === evt);
+    /** The family of each YouTube request, with repeats inside one video folded together. */
+    const youtube = () =>
+      via
+        .filter((v) => v.kind === "youtube")
+        .map((v) => v.family)
+        .filter((f, i, all) => i === 0 || all[i - 1] !== f);
+    return { env, deps, via, videos, events, youtube };
+  }
+
+  it("alternates the two families and pauses half an interval after each video", async () => {
+    const t = familyEnv({ wanted: lease, titles: okTitles });
+    await run(both, t.deps, { maxLoops: 1 });
+    expect(t.env.logs[0]).toMatchObject({ evt: "start", families: "both" });
+    expect(t.events("families")).toEqual([{ evt: "families", active: [4, 6] }]);
+    expect(t.videos()).toEqual([4, 6, 4, 6, 4]);
+    expect(t.youtube()).toEqual([4, 6, 4, 6, 4]);
+    expect(t.env.sleeps).toEqual([30_000, 30_000, 30_000, 30_000, 30_000]);
+    // The queue and the answers stay on the ordinary fetch: only YouTube is split.
+    expect(t.env.calls.every((c) => c.url.startsWith("https://retitle.example.com/v1/"))).toBe(
+      true,
+    );
+    expect(t.env.posted()).toHaveLength(5);
+  });
+
+  it("does not use the family fetches unless asked to", async () => {
+    const t = familyEnv({ wanted: lease, titles: okTitles, player: good });
+    await run(cfg, t.deps, { maxLoops: 1 });
+    expect(t.env.logs[0]).toMatchObject({ evt: "start", families: "system" });
+    expect(t.via).toEqual([]);
+    expect(t.videos()).toEqual([undefined, undefined, undefined, undefined, undefined]);
+    expect(t.env.sleeps).toEqual([60_000, 60_000, 60_000, 60_000, 60_000]);
+  });
+
+  it("leaves out a family with no way out and keeps the full interval", async () => {
+    const t = familyEnv(
+      { wanted: lease, titles: okTitles },
+      {
+        healthz: (family) => {
+          if (family === 6) throw new Error("network unreachable");
+          return json({ ok: true });
+        },
+      },
+    );
+    await run(both, t.deps, { maxLoops: 1 });
+    expect(t.events("family_rest")).toEqual([
+      { evt: "family_rest", family: 6, why: "unreachable", minutes: 30 },
+    ]);
+    expect(t.events("families")).toEqual([{ evt: "families", active: [4] }]);
+    expect(t.videos()).toEqual([4, 4, 4, 4, 4]);
+    expect(t.env.sleeps).toEqual([60_000, 60_000, 60_000, 60_000, 60_000]);
+  });
+
+  it("lets the system pick when neither family has a way out", async () => {
+    const t = familyEnv(
+      { wanted: lease, titles: okTitles, player: good },
+      { healthz: () => json({}, 503) },
+    );
+    await run(both, t.deps, { maxLoops: 1 });
+    expect(t.events("family_rest")).toHaveLength(2);
+    expect(t.youtube()).toEqual([]);
+    expect(t.env.posted()).toHaveLength(5);
+    expect(t.env.sleeps).toEqual([60_000, 60_000, 60_000, 60_000, 60_000]);
+  });
+
+  it("rests a family after three failed reads in a row and slows to one family's pace", async () => {
+    const t = familyEnv(
+      { wanted: lease, titles: okTitles },
+      { player: (family) => (family === 6 ? json({}, 500) : good()) },
+    );
+    await run(both, t.deps, { maxLoops: 2 });
+    // 4 6 4 6 4, then the third failure on 6, then IPv4 alone.
+    expect(t.videos()).toEqual([4, 6, 4, 6, 4, 6, 4, 4, 4, 4]);
+    expect(t.events("family_rest")).toEqual([
+      { evt: "family_rest", family: 6, why: "errors", minutes: 30 },
+    ]);
+    expect(t.env.sleeps).toEqual([
+      ...Array<number>(5).fill(30_000),
+      ...Array<number>(5).fill(60_000),
+    ]);
+    expect(t.env.posted()).toHaveLength(7);
+  });
+
+  it("checks a rested family again after 30 minutes and takes it back", async () => {
+    let leases = 0;
+    let v6Up = false;
+    const t = familyEnv(
+      {
+        // The first answer is an empty queue with a long wait, which moves the clock on.
+        wanted: () =>
+          ++leases === 1 ? json({ videos: [], retryAfter: 1000 + 1900 }) : json({ videos: ids }),
+        titles: okTitles,
+      },
+      {
+        healthz: (family) => {
+          if (family === 6 && !v6Up) {
+            v6Up = true;
+            throw new Error("network unreachable");
+          }
+          return json({ ok: true });
+        },
+      },
+    );
+    await run(both, t.deps, { maxLoops: 2 });
+    expect(t.events("families")).toEqual([
+      { evt: "families", active: [4] },
+      { evt: "families", active: [4, 6] },
+    ]);
+    // One check per family at the start, and one more for IPv6 once its rest was over.
+    expect(t.via.filter((v) => v.kind === "healthz").map((v) => v.family)).toEqual([4, 6, 6]);
+    expect(t.videos()).toEqual([4, 6, 4, 6, 4]);
+    expect(t.env.sleeps).toEqual([1_900_000, 30_000, 30_000, 30_000, 30_000, 30_000]);
+  });
+
+  it("stops both families on a bot check and resumes on the family that was checked", async () => {
+    const t = familyEnv(
+      { wanted: lease, titles: okTitles },
+      {
+        // IPv6 is challenged until the fetcher has backed off once.
+        player: (family) =>
+          family === 6 && t.events("bot_check").length === 0 ? json(BOT) : good(),
+      },
+    );
+    await run(both, t.deps, { maxLoops: 2 });
+    expect(t.events("bot_check")).toEqual([{ evt: "bot_check", streak: 1, sleepSeconds: 1800 }]);
+    // 4, then 6 is challenged: the batch is dropped and nothing is read for 30 minutes. The
+    // next read is on 6 again, not on 4 in its place; only then does the alternation go on.
+    expect(t.videos()).toEqual([4, 6, 6, 4, 6, 4, 6]);
+    expect(t.youtube()).toEqual([4, 6, 4, 6, 4, 6]);
+    expect(t.env.sleeps).toEqual([30_000, 1_800_000, ...Array<number>(5).fill(30_000)]);
+    expect(t.env.posted()).toHaveLength(6);
+  });
+
+  it("keeps waiting on the checked family while it is still challenged", async () => {
+    const t = familyEnv(
+      { wanted: lease, titles: okTitles },
+      { player: (family) => (family === 6 ? json(BOT) : good()) },
+    );
+    await run(both, t.deps, { maxLoops: 3 });
+    // After the first check every batch starts on IPv6, is challenged and backs off longer.
+    expect(t.videos()).toEqual([4, 6, 6, 6]);
+    expect(t.env.sleeps).toEqual([30_000, 1_800_000, 3_600_000, 7_200_000]);
+    expect(t.env.posted()).toHaveLength(1);
   });
 });
