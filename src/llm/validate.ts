@@ -102,6 +102,22 @@ function isAllCapsWord(token: string): boolean {
   return !/\p{Ll}/u.test(token) && (token.match(/\p{Lu}/gu)?.length ?? 0) >= 4;
 }
 
+/** Long prepositions and conjunctions, which some Title Case styles leave in lower case. */
+const LONG_SMALL_WORDS = new Set(
+  (
+    "about above across after against along although among around because before behind below " +
+    "beneath beside besides between beyond despite during except inside outside since though " +
+    "through throughout toward towards under underneath unless until versus where whether " +
+    "which while within without"
+  ).split(" "),
+);
+
+/** An ordinary word of five letters or more in lower case: no Title Case style writes one. */
+function isLongPlainWord(token: string): boolean {
+  const letters = token.replace(/[^\p{L}]/gu, "");
+  return letters.length >= 5 && /^\p{Ll}+$/u.test(letters) && !LONG_SMALL_WORDS.has(letters);
+}
+
 function looksLikeTitleCase(title: string): boolean {
   const tokens = title.split(" ");
   if (tokens.length < 5) return false;
@@ -117,6 +133,9 @@ function looksLikeTitleCase(title: string): boolean {
     const startsSegment = afterSeparator;
     afterSeparator = token.endsWith(":");
     if (i === 0 || startsSegment) continue;
+    // A title made mostly of names ("Comparing Mont Blanc Legend Spirit and Rasasi Hawas Ice
+    // fragrances") has many capitals and is still sentence case: the plain word gives it away.
+    if (isLongPlainWord(token)) return false;
     considered++;
     if (/^[^\p{L}\p{N}]*\p{Lu}/u.test(token)) capitalised++;
   }

@@ -151,6 +151,31 @@ describe("declines", () => {
   });
 });
 
+describe("sentence case with many names", () => {
+  it.each([
+    "Comparing Mont Blanc Legend Spirit and Rasasi Hawas Ice fragrances",
+    "Reviewing the Sony Alpha Seven Mark Five against the Canon Eos camera",
+    "Workshop day: Mont Blanc Legend Spirit and Rasasi Hawas Ice compared",
+  ])("accepts %s", (title) => {
+    expect(validateTitle(wrap(title), { originalTitle: "" })).toEqual({ ok: true, title });
+  });
+
+  it.each([
+    // Every word after the first is a name here, which cannot be told from Title Case.
+    "Comparing Mont Blanc Legend Spirit and Rasasi Hawas Ice",
+    // A long preposition in lower case is how some Title Case styles write it.
+    "A Guide To Walking between The Raindrops Without An Umbrella",
+    // Short plain words do not count: Title Case styles leave many of them in lower case.
+    "How To Build a Steam Engine From Scrap Metal",
+  ])("still refuses %s", (title) => {
+    expect(validateTitle(wrap(title), { originalTitle: "" })).toMatchObject({
+      ok: false,
+      declined: false,
+      problem: expect.stringMatching(/Title Case/),
+    });
+  });
+});
+
 describe("rejected answers", () => {
   it.each([
     ["Title Case", wrap("How To Build A Steam Engine From Scrap Metal"), /Title Case/],
