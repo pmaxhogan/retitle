@@ -180,3 +180,20 @@ role only to people you would let write to the shared cache.
 ## Health: `GET /healthz`
 
 `{ "ok": true, "version": "<deployment id>", "promptVersion": 1 }`. No token.
+
+## Browsers (CORS)
+
+A browser extension may call the client API from another origin. These paths answer
+cross-origin: every `/v1/*` route and `GET /healthz`. Nothing else does: `/admin`, the
+WebSub callback and the `/connect` pages send no CORS headers and answer no preflight.
+
+- A preflight (`OPTIONS` on one of those paths) needs no token: it answers `204` with
+  `Access-Control-Allow-Origin: *`, `Access-Control-Allow-Methods: GET, POST, OPTIONS`,
+  `Access-Control-Allow-Headers: Authorization, Content-Type` and
+  `Access-Control-Max-Age: 86400`. It is not counted against any limit and does not touch
+  the server's storage.
+- Every other answer on those paths, errors included, carries `Access-Control-Allow-Origin: *`
+  and `Access-Control-Expose-Headers: Retry-After`, so a script can read the `Retry-After`
+  the client rules above depend on.
+- The origin is `*` because a request is authorised by the bearer token in its header, never
+  by a cookie; `Access-Control-Allow-Credentials` is never sent.

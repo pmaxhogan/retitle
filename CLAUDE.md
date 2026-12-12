@@ -81,6 +81,9 @@ Deploys happen on push to main through Workers Builds. Never run `wrangler deplo
   `no-transform` Cloudflare adds its analytics script to the page (it copies the page's
   nonce, so the content policy does not stop it) and that script reports the address of
   the page being read.
+- CORS belongs to the client API only (`/v1/*` and `/healthz`) and is decided in one place,
+  `createHandler` in `src/index.ts` via `src/api/cors.ts`. Never add it to `/admin`, the
+  WebSub callback or `/connect`, never add `Allow-Credentials`, and never put it in a handler.
 - `src/youtube/` runs in both the Worker and plain Node (the fetcher). Keep it free of
   Worker-only APIs.
 

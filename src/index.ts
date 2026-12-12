@@ -1,5 +1,6 @@
 import { admin } from "./api/admin.ts";
 import { makeCtx, type Ctx, type Deps } from "./api/context.ts";
+import { isClientApiPath, preflight, withCors } from "./api/cors.ts";
 import { generate, health, lookup, wanted } from "./api/public.ts";
 import { clockSeconds } from "./api/context.ts";
 import { precomputeRoute } from "./api/precompute.ts";
@@ -43,8 +44,13 @@ async function route(c: Ctx): Promise<Response> {
 export function createHandler(deps: Deps): ExportedHandler<Env> {
   return {
     async fetch(request, env, exec) {
+      // The one place CORS is decided: every answer on the client API passes through it,
+      // the 500 below included, so no handler or error path can miss the headers.
+      const cors = isClientApiPath(new URL(request.url).pathname);
+      if (cors && request.method === "OPTIONS") return preflight();
+      let res: Response;
       try {
-        return await route(makeCtx(request, env, exec, deps));
+        res = await route(makeCtx(request, env, exec, deps));
       } catch (error) {
         // Message only: requests, tokens and headers never reach the log.
         console.error(
@@ -53,8 +59,9 @@ export function createHandler(deps: Deps): ExportedHandler<Env> {
             message: error instanceof Error ? error.message : "unknown",
           }),
         );
-        return errorJson(500, "internal");
+        res = errorJson(500, "internal");
       }
+      return cors ? withCors(res) : res;
     },
     async scheduled(_controller, env, exec) {
       exec.waitUntil(
