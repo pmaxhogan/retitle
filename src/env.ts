@@ -17,6 +17,7 @@ export interface Env {
   READS_PER_TOKEN_PER_MIN: string;
   PUBLIC_GEN_PER_ADDRESS_PER_DAY: string;
   DAILY_GEN_BUDGET: string;
+  DAILY_HAIKU_USD_CAP: string;
   YT_FETCH_PER_MIN: string;
   WANTED_MAX: string;
   SUPPLY_PER_TOKEN_PER_MIN: string;

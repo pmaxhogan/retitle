@@ -329,7 +329,7 @@ describe("begin: per-caller limits", () => {
 
   it("does not charge a caller whose request was paused or inflight", async () => {
     const t = await newToken();
-    const paused = { ...LIMITS, genPerMin: 1, dailyGenBudget: 0 };
+    const paused = { ...LIMITS, genPerMin: 1, dailyGenBudget: 0, dailyHaikuUsdCap: 3 };
     expect((await store().begin(beginArgs(A, { tokenHash: t.hash, limits: paused }))).kind).toBe(
       "paused",
     );
@@ -367,7 +367,7 @@ describe("begin: global budgets", () => {
   });
 
   it("pauses when the daily budget is spent, until the next UTC day", async () => {
-    const limits = { ...LIMITS, dailyGenBudget: 2 };
+    const limits = { ...LIMITS, dailyGenBudget: 2, dailyHaikuUsdCap: 3 };
     await store().begin(beginArgs("v0000000001", { limits }));
     await store().begin(beginArgs("v0000000002", { limits, now: NOW + 5 * MIN }));
     expect(await store().begin(beginArgs("v0000000003", { limits, now: NOW + 10 * MIN }))).toEqual({
@@ -525,7 +525,7 @@ describe("circuit breaker", () => {
   it("keeps a daily-budget pause as paused even while the breaker is open", async () => {
     await store().begin(beginArgs(A));
     await finish(A, { kind: "blocked" });
-    const limits = { ...LIMITS, dailyGenBudget: 1 };
+    const limits = { ...LIMITS, dailyGenBudget: 1, dailyHaikuUsdCap: 3 };
     expect((await store().begin(beginArgs(B, { limits, now: NOW + 1 }))).kind).toBe("paused");
   });
 
@@ -623,8 +623,8 @@ describe("stats, purge", () => {
       wanted: { admin: 0, ondemand: 0, push: 0, feed: 0, leased: 0 },
       tokens: { active: 1, revoked: 1 },
       breaker: { open: false, until: 0, consecutive: 0 },
-      today: { generations: 5, reads: 2, supplied: { supplier: 0, fetcher: 0 } },
-      yesterday: { generations: 0, reads: 0, supplied: { supplier: 0, fetcher: 0 } },
+      today: { generations: 5, haikuUsd: 0, reads: 2, supplied: { supplier: 0, fetcher: 0 } },
+      yesterday: { generations: 0, haikuUsd: 0, reads: 0, supplied: { supplier: 0, fetcher: 0 } },
       precompute: {
         channels: { manual: 0, api: 0 },
         hubLive: 0,
@@ -639,11 +639,13 @@ describe("stats, purge", () => {
     const nextDay = await store().stats(NOW + DAY);
     expect(nextDay.today).toEqual({
       generations: 0,
+      haikuUsd: 0,
       reads: 0,
       supplied: { supplier: 0, fetcher: 0 },
     });
     expect(nextDay.yesterday).toEqual({
       generations: 5,
+      haikuUsd: 0,
       reads: 2,
       supplied: { supplier: 0, fetcher: 0 },
     });
@@ -877,7 +879,7 @@ describe("beginSupply", () => {
         .kind,
     ).toBe("go");
     await forceWanted("s0000000009");
-    const spent = { ...LIMITS, dailyGenBudget: 0 };
+    const spent = { ...LIMITS, dailyGenBudget: 0, dailyHaikuUsdCap: 3 };
     expect(
       await store().beginSupply(
         supplyArgs("s0000000009", { tokenHash: t.hash, limits: spent, now: NOW + 1 }),
@@ -990,7 +992,11 @@ describe("a supplier's word that a video is gone", () => {
       unconfirmed: true,
     });
     expect(
-      await store().serverBatch(NOW + 1, 2, { ytFetchPerMin: 100, dailyGenBudget: 1000 }),
+      await store().serverBatch(NOW + 1, 2, {
+        ytFetchPerMin: 100,
+        dailyGenBudget: 1000,
+        dailyHaikuUsdCap: 3,
+      }),
     ).toEqual([A]);
   });
 
@@ -1322,7 +1328,7 @@ describe("wanted queue: leasing", () => {
 });
 
 describe("serverBatch", () => {
-  const limits = { ytFetchPerMin: 100, dailyGenBudget: 1000 };
+  const limits = { ytFetchPerMin: 100, dailyGenBudget: 1000, dailyHaikuUsdCap: 3 };
 
   it("leases due videos, marks them pending, and charges the budgets", async () => {
     await store().enqueueWanted(waiting(3), "feed", 0, NOW);
@@ -1380,16 +1386,32 @@ describe("serverBatch", () => {
   it("respects the per-minute and daily budgets, down to what is left", async () => {
     await store().enqueueWanted(waiting(5), "feed", 0, NOW);
     expect(
-      await store().serverBatch(NOW, 5, { ytFetchPerMin: 1, dailyGenBudget: 1000 }),
-    ).toHaveLength(1);
-    expect(await store().serverBatch(NOW, 5, { ytFetchPerMin: 1, dailyGenBudget: 1000 })).toEqual(
-      [],
-    );
-    expect(
-      await store().serverBatch(NOW + MIN, 5, { ytFetchPerMin: 100, dailyGenBudget: 2 }),
+      await store().serverBatch(NOW, 5, {
+        ytFetchPerMin: 1,
+        dailyGenBudget: 1000,
+        dailyHaikuUsdCap: 3,
+      }),
     ).toHaveLength(1);
     expect(
-      await store().serverBatch(NOW + 2 * MIN, 5, { ytFetchPerMin: 100, dailyGenBudget: 2 }),
+      await store().serverBatch(NOW, 5, {
+        ytFetchPerMin: 1,
+        dailyGenBudget: 1000,
+        dailyHaikuUsdCap: 3,
+      }),
+    ).toEqual([]);
+    expect(
+      await store().serverBatch(NOW + MIN, 5, {
+        ytFetchPerMin: 100,
+        dailyGenBudget: 2,
+        dailyHaikuUsdCap: 3,
+      }),
+    ).toHaveLength(1);
+    expect(
+      await store().serverBatch(NOW + 2 * MIN, 5, {
+        ytFetchPerMin: 100,
+        dailyGenBudget: 2,
+        dailyHaikuUsdCap: 3,
+      }),
     ).toEqual([]);
   });
 
@@ -1425,7 +1447,11 @@ describe("serverBatch", () => {
 describe("blocked runs and release", () => {
   it("gives a leased video back, due at once, without counting the attempt", async () => {
     await store().enqueueWanted(["w0000000001"], "feed", 0, NOW);
-    const [id] = await store().serverBatch(NOW, 1, { ytFetchPerMin: 100, dailyGenBudget: 1000 });
+    const [id] = await store().serverBatch(NOW, 1, {
+      ytFetchPerMin: 100,
+      dailyGenBudget: 1000,
+      dailyHaikuUsdCap: 3,
+    });
     expect(id).toBe("w0000000001");
     await finish("w0000000001", { kind: "blocked" });
     const row = await runInDurableObject(store(), (_i, state) =>
@@ -1438,7 +1464,11 @@ describe("blocked runs and release", () => {
 
   it("release drops the pending row and hands the lease back", async () => {
     await store().enqueueWanted(waiting(2), "feed", 0, NOW);
-    const ids = await store().serverBatch(NOW, 2, { ytFetchPerMin: 100, dailyGenBudget: 1000 });
+    const ids = await store().serverBatch(NOW, 2, {
+      ytFetchPerMin: 100,
+      dailyGenBudget: 1000,
+      dailyHaikuUsdCap: 3,
+    });
     await store().release(ids, NOW);
     const stats = await store().stats(NOW);
     expect(stats.titles.pending).toBe(0);

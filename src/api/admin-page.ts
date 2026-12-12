@@ -476,6 +476,7 @@ function renderOverview(s, usage) {
   const chans = pre.channels || {};
   const src = titles.source || {};
   const budget = s.budget;
+  const haikuCap = s.haikuUsdCap;
   const today = s.today || {};
   const yest = s.yesterday || {};
   const tokens = s.tokens || {};
@@ -512,16 +513,19 @@ function renderOverview(s, usage) {
       ["Active tokens", num(tokens.active)],
       ["Revoked tokens", num(tokens.revoked)],
       ["Daily budget", isNum(budget) ? num(budget) + " titles" : "-"],
+      ["Daily Haiku cap", isNum(haikuCap) ? usd(haikuCap) + " estimated" : "-"],
       ["Transcript kept", isNum(s.transcriptDays) ? plural(s.transcriptDays, "day", "days") : "-"],
     ]),
   );
 
   const gen = (d) => num(d.generations) + (isNum(budget) ? " / " + num(budget) : "");
+  const haiku = (d) => usd(d.haikuUsd) + (isNum(haikuCap) ? " / " + usd(haikuCap) : "");
   const sup = (d, k) => num((d.supplied || {})[k]);
   const days = h("div", { class: "card wide" },
     h("h4", null, "Today vs yesterday (UTC days)"),
     table(["", { label: "Today", num: true }, { label: "Yesterday", num: true }], [
       ["Generations" + (isNum(budget) ? " (of budget)" : ""), { c: gen(today), cls: "num" }, { c: gen(yest), cls: "num" }],
+      ["Haiku spend" + (isNum(haikuCap) ? " (of cap)" : ""), { c: haiku(today), cls: "num", title: COST_NOTE }, { c: haiku(yest), cls: "num", title: COST_NOTE }],
       ["Lookups (reads)", { c: num(today.reads), cls: "num" }, { c: num(yest.reads), cls: "num" }],
       ["Captions from phones", { c: sup(today, "supplier"), cls: "num" }, { c: sup(yest, "supplier"), cls: "num" }],
       ["Captions from fetcher", { c: sup(today, "fetcher"), cls: "num" }, { c: sup(yest, "fetcher"), cls: "num" }],

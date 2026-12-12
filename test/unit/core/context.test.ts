@@ -23,6 +23,7 @@ describe("genLimits", () => {
           PUBLIC_GEN_PER_ADDRESS_PER_DAY: "5",
           YT_FETCH_PER_MIN: "6",
           DAILY_GEN_BUDGET: "7",
+          DAILY_HAIKU_USD_CAP: "1.5",
           SUPPLY_PER_TOKEN_PER_MIN: "8",
           SUPPLY_PER_TOKEN_PER_DAY: "9",
           WANTED_MAX: "10",
@@ -34,6 +35,7 @@ describe("genLimits", () => {
       publicGenPerAddressPerDay: 5,
       ytFetchPerMin: 6,
       dailyGenBudget: 7,
+      dailyHaikuUsdCap: 1.5,
       supplyPerMin: 8,
       supplyPerDay: 9,
       wantedMax: 10,
@@ -47,10 +49,22 @@ describe("genLimits", () => {
       publicGenPerAddressPerDay: 40,
       ytFetchPerMin: 6,
       dailyGenBudget: 3000,
+      dailyHaikuUsdCap: 3,
       supplyPerMin: 20,
       supplyPerDay: 1000,
       wantedMax: 5000,
     });
+  });
+});
+
+describe("genLimits: the Haiku dollar cap", () => {
+  it("is 3 unless the variable is a positive decimal", () => {
+    expect(genLimits(env({})).dailyHaikuUsdCap).toBe(3);
+    for (const bad of ["0", "-1", "lots", "", "2usd", "NaN"]) {
+      expect(genLimits(env({ DAILY_HAIKU_USD_CAP: bad })).dailyHaikuUsdCap).toBe(3);
+    }
+    expect(genLimits(env({ DAILY_HAIKU_USD_CAP: "0.75" })).dailyHaikuUsdCap).toBe(0.75);
+    expect(genLimits(env({ DAILY_HAIKU_USD_CAP: "12" })).dailyHaikuUsdCap).toBe(12);
   });
 });
 

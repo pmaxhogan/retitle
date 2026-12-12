@@ -377,6 +377,7 @@ describe("read routes", () => {
           publicGenPerAddressPerDay: 99,
           ytFetchPerMin: 99,
           dailyGenBudget: 99,
+          dailyHaikuUsdCap: 3,
           supplyPerMin: 99,
           supplyPerDay: 99,
           wantedMax: 99,
@@ -517,11 +518,13 @@ describe("read routes", () => {
     expect(stats["wanted"]).toEqual({ admin: 1, ondemand: 0, push: 0, feed: 0, leased: 0 });
     expect(stats["today"]).toEqual({
       generations: 0,
+      haikuUsd: 0,
       reads: 0,
       supplied: { supplier: 0, fetcher: 0 },
     });
     expect(stats["yesterday"]).toEqual({
       generations: 0,
+      haikuUsd: 0,
       reads: 0,
       supplied: { supplier: 0, fetcher: 0 },
     });
@@ -607,6 +610,7 @@ describe("force: the server reads the video", () => {
         publicGenPerAddressPerDay: 9,
         ytFetchPerMin: 9,
         dailyGenBudget: 9,
+        dailyHaikuUsdCap: 3,
         supplyPerMin: 9,
         supplyPerDay: 9,
         wantedMax: 9,
@@ -832,6 +836,7 @@ describe("force: the server reads the video", () => {
         publicGenPerAddressPerDay: 9,
         ytFetchPerMin: 9,
         dailyGenBudget: 9,
+        dailyHaikuUsdCap: 3,
         supplyPerMin: 9,
         supplyPerDay: 9,
         wantedMax: 9,
@@ -1102,6 +1107,7 @@ describe("privacy of runs and logs", () => {
         publicGenPerAddressPerDay: 9,
         ytFetchPerMin: 9,
         dailyGenBudget: 9,
+        dailyHaikuUsdCap: 3,
         supplyPerMin: 9,
         supplyPerDay: 9,
         wantedMax: 9,

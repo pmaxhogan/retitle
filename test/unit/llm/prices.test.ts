@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { estimateCostUsd, estimateRunCostUsd, PRICES_AS_OF } from "../../../src/llm/prices.ts";
+import {
+  estimateCapCostUsd,
+  estimateCostUsd,
+  estimateRunCostUsd,
+  PRICES_AS_OF,
+} from "../../../src/llm/prices.ts";
 import type { LlmStep } from "../../../src/types.ts";
 
 const HAIKU = "claude-haiku-5-5";
@@ -71,5 +76,27 @@ describe("estimateRunCostUsd", () => {
     expect(estimateRunCostUsd({ ...totals, steps: [step(HAIKU)] })).toBeNull();
     const mixed = [step(HAIKU, 4000, 30), step("m1", 4000, 30)];
     expect(estimateRunCostUsd({ ...totals, steps: mixed })).toBeNull();
+  });
+});
+
+describe("estimateCapCostUsd", () => {
+  it("prices Anthropic calls at the model's list price", () => {
+    expect(estimateCapCostUsd("anthropic", HAIKU, 4000, 30)).toBeCloseTo(0.000415, 10);
+    expect(estimateCapCostUsd("anthropic", HAIKU, undefined, 1000)).toBeCloseTo(0.0005, 10);
+  });
+
+  it("counts nothing for any other provider", () => {
+    expect(estimateCapCostUsd("workers-ai", DEEPSEEK, 4000, 30)).toBe(0);
+    expect(estimateCapCostUsd("workers-ai", HAIKU, 4000, 30)).toBe(0);
+    expect(estimateCapCostUsd(null, HAIKU, 4000, 30)).toBe(0);
+  });
+
+  it("prices an Anthropic model with no listed price like Haiku, so it cannot slip out of the cap", () => {
+    expect(estimateCapCostUsd("anthropic", "claude-next", 4000, 30)).toBeCloseTo(0.000415, 10);
+    expect(estimateCapCostUsd("anthropic", null, 4000, 30)).toBeCloseTo(0.000415, 10);
+  });
+
+  it("counts a call that reported no tokens as nothing", () => {
+    expect(estimateCapCostUsd("anthropic", HAIKU, null, undefined)).toBe(0);
   });
 });

@@ -1,4 +1,4 @@
-import { estimateCostUsd, estimateRunCostUsd } from "../llm/prices.ts";
+import { estimateCapCostUsd, estimateCostUsd, estimateRunCostUsd } from "../llm/prices.ts";
 import { DurableObject } from "cloudflare:workers";
 
 import type { Env } from "../env.ts";
@@ -213,9 +213,7 @@ export class Store extends DurableObject<Env> {
     }
 
     // Nothing runs once the day's budget is gone, and a supplier's data costs from it too.
-    if (counter(sql, "g:gen:day", day) >= limits.dailyGenBudget) {
-      return { kind: "paused", retryAfterSec: day + DAY - now };
-    }
+    if (dayIsSpent(sql, day, limits)) return { kind: "paused", retryAfterSec: day + DAY - now };
     // The server cannot read YouTube right now (blocked, or pacing itself): queue the video
     // so a fetcher or a later tick reads it, and tell the caller it may supply it instead.
     // Queueing costs the caller's own limits, so it cannot be used to fill the queue.
@@ -280,9 +278,7 @@ export class Store extends DurableObject<Env> {
         return { kind: "rate_limited", retryAfterSec: c.win + c.span - now };
       }
     }
-    if (counter(sql, "g:gen:day", day) >= limits.dailyGenBudget) {
-      return { kind: "paused", retryAfterSec: day + DAY - now };
-    }
+    if (dayIsSpent(sql, day, limits)) return { kind: "paused", retryAfterSec: day + DAY - now };
 
     for (const c of perToken) bump(sql, c.key, c.win);
     bump(sql, "g:gen:day", day);
@@ -470,7 +466,7 @@ export class Store extends DurableObject<Env> {
   async serverBatch(
     now: number,
     limit: number,
-    limits: Pick<GenLimits, "ytFetchPerMin" | "dailyGenBudget">,
+    limits: Pick<GenLimits, "ytFetchPerMin" | "dailyGenBudget" | "dailyHaikuUsdCap">,
   ): Promise<string[]> {
     const sql = this.ctx.storage.sql;
     await this.retireExhausted(now);
@@ -479,6 +475,7 @@ export class Store extends DurableObject<Env> {
     const halfOpen = kvNumber(sql, "breaker_consecutive") > 0;
     const minute = windowStart(now, MINUTE);
     const day = windowStart(now, DAY);
+    if (haikuCapReached(sql, day, limits.dailyHaikuUsdCap)) return [];
     const room = Math.min(
       halfOpen ? 1 : Math.floor(limit),
       limits.ytFetchPerMin - counter(sql, "g:yt:min", minute),
@@ -964,7 +961,9 @@ export class Store extends DurableObject<Env> {
   async force(
     videoId: string,
     now: number,
-    limits: Pick<GenLimits, "ytFetchPerMin" | "dailyGenBudget"> & { wantedMax?: number },
+    limits: Pick<GenLimits, "ytFetchPerMin" | "dailyGenBudget" | "dailyHaikuUsdCap"> & {
+      wantedMax?: number;
+    },
   ): Promise<ForceResult> {
     const key = await videoKey(videoId);
     const sql = this.ctx.storage.sql;
@@ -973,9 +972,7 @@ export class Store extends DurableObject<Env> {
       return { kind: "inflight" };
     const minute = windowStart(now, MINUTE);
     const day = windowStart(now, DAY);
-    if (counter(sql, "g:gen:day", day) >= limits.dailyGenBudget) {
-      return { kind: "paused", retryAfterSec: day + DAY - now };
-    }
+    if (dayIsSpent(sql, day, limits)) return { kind: "paused", retryAfterSec: day + DAY - now };
 
     const blocked = now < kvNumber(sql, "breaker_until");
     if (blocked || counter(sql, "g:yt:min", minute) >= limits.ytFetchPerMin) {
@@ -1188,39 +1185,7 @@ export class Store extends DurableObject<Env> {
     // A run that fell back to a second model spent tokens on both, so each call is credited to
     // the model that made it. A run recorded without its calls counts as one call of its model.
     // CASE, not AND: only CASE promises that the length is not asked of text that is not JSON.
-    const hasSteps = "(CASE WHEN json_valid(steps) THEN json_array_length(steps) > 0 ELSE 0 END)";
-    const modelRows = sql
-      .exec<{
-        provider: string;
-        model: string;
-        runs: number;
-        calls: number;
-        ok: number;
-        input_tokens: number;
-        output_tokens: number;
-      }>(
-        `WITH calls AS (
-           SELECT r.id AS run_id, json_extract(s.value, '$.provider') AS provider,
-             json_extract(s.value, '$.model') AS model,
-             COALESCE(json_extract(s.value, '$.result') = 'ok', 0) AS wrote,
-             COALESCE(json_extract(s.value, '$.inputTokens'), 0) AS input_tokens,
-             COALESCE(json_extract(s.value, '$.outputTokens'), 0) AS output_tokens
-           FROM runs r, json_each(CASE WHEN ${hasSteps} THEN r.steps ELSE '[]' END) s
-           WHERE r.at >= ?
-           UNION ALL
-           SELECT id, provider, model, outcome = 'ok', COALESCE(input_tokens, 0),
-             COALESCE(output_tokens, 0)
-           FROM runs WHERE at >= ? AND NOT ${hasSteps}
-         )
-         SELECT provider, model, COUNT(DISTINCT run_id) AS runs, COUNT(*) AS calls,
-           COALESCE(SUM(wrote), 0) AS ok, COALESCE(SUM(input_tokens), 0) AS input_tokens,
-           COALESCE(SUM(output_tokens), 0) AS output_tokens
-         FROM calls WHERE provider IS NOT NULL AND model IS NOT NULL
-         GROUP BY provider, model ORDER BY runs DESC, provider, model`,
-        since,
-        since,
-      )
-      .toArray();
+    const modelRows = modelCalls(sql, since, Number.MAX_SAFE_INTEGER);
     const timed = sql
       .exec<{
         day: number;
@@ -1284,9 +1249,94 @@ function windowStart(now: number, span: number): number {
   return now - (now % span);
 }
 
+/**
+ * Model calls of the runs recorded in [since, until), grouped by provider and model. A run
+ * that fell back to a second model spent tokens on both, so each call is credited to the
+ * model that made it. A run recorded without its calls counts as one call of its model.
+ * The admin usage table and the daily Anthropic cap both read this, so they cannot disagree.
+ */
+function modelCalls(sql: SqlStorage, since: number, until: number): ModelCallRow[] {
+  // CASE, not AND: only CASE promises that the length is not asked of text that is not JSON.
+  const hasSteps = "(CASE WHEN json_valid(steps) THEN json_array_length(steps) > 0 ELSE 0 END)";
+  return sql
+    .exec<ModelCallRow>(
+      `WITH calls AS (
+         SELECT r.id AS run_id, json_extract(s.value, '$.provider') AS provider,
+           json_extract(s.value, '$.model') AS model,
+           COALESCE(json_extract(s.value, '$.result') = 'ok', 0) AS wrote,
+           COALESCE(json_extract(s.value, '$.inputTokens'), 0) AS input_tokens,
+           COALESCE(json_extract(s.value, '$.outputTokens'), 0) AS output_tokens
+         FROM runs r, json_each(CASE WHEN ${hasSteps} THEN r.steps ELSE '[]' END) s
+         WHERE r.at >= ? AND r.at < ?
+         UNION ALL
+         SELECT id, provider, model, outcome = 'ok', COALESCE(input_tokens, 0),
+           COALESCE(output_tokens, 0)
+         FROM runs WHERE at >= ? AND at < ? AND NOT ${hasSteps}
+       )
+       SELECT provider, model, COUNT(DISTINCT run_id) AS runs, COUNT(*) AS calls,
+         COALESCE(SUM(wrote), 0) AS ok, COALESCE(SUM(input_tokens), 0) AS input_tokens,
+         COALESCE(SUM(output_tokens), 0) AS output_tokens
+       FROM calls WHERE provider IS NOT NULL AND model IS NOT NULL
+       GROUP BY provider, model ORDER BY runs DESC, provider, model`,
+      since,
+      until,
+      since,
+      until,
+    )
+    .toArray();
+}
+
+type ModelCallRow = {
+  provider: string;
+  model: string;
+  runs: number;
+  calls: number;
+  ok: number;
+  input_tokens: number;
+  output_tokens: number;
+};
+
+/**
+ * Estimated dollars of Anthropic calls in one UTC day (see `estimateCapCostUsd`), counted
+ * from the run history every call is recorded in, the table the admin usage view reads.
+ * That keeps the cap and the admin page in step and covers spend from before the cap
+ * existed. The cost is one indexed range over the day's runs (`runs_at`), done only once a
+ * request has passed the cheaper checks and is about to start a model call, so at most as
+ * often as the day's generation budget allows; no running total is kept to drift or seed.
+ */
+function haikuSpentUsd(sql: SqlStorage, day: number): number {
+  let total = 0;
+  for (const m of modelCalls(sql, day, day + DAY)) {
+    total += estimateCapCostUsd(m.provider, m.model, m.input_tokens, m.output_tokens);
+  }
+  return total;
+}
+
+/**
+ * The cap holds when the day's estimate has reached it. Runs are recorded when they finish,
+ * so a run already in flight is not in the total: it may finish, and a day can end one run
+ * (a few thousandths of a dollar) over the cap. That is accepted.
+ */
+function haikuCapReached(sql: SqlStorage, day: number, cap: number): boolean {
+  return haikuSpentUsd(sql, day) >= cap;
+}
+
+/** No generation starts once the day's count budget or its Anthropic dollar cap is used up. */
+function dayIsSpent(
+  sql: SqlStorage,
+  day: number,
+  limits: Pick<GenLimits, "dailyGenBudget" | "dailyHaikuUsdCap">,
+): boolean {
+  return (
+    counter(sql, "g:gen:day", day) >= limits.dailyGenBudget ||
+    haikuCapReached(sql, day, limits.dailyHaikuUsdCap)
+  );
+}
+
 function dayCounts(sql: SqlStorage, day: number): DayCounts {
   return {
     generations: counter(sql, "g:gen:day", day),
+    haikuUsd: haikuSpentUsd(sql, day),
     reads: counter(sql, "g:read:day", day),
     supplied: {
       supplier: counter(sql, "g:sup:supplier:day", day),

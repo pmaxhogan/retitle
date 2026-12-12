@@ -104,6 +104,7 @@ export async function admin(c: Ctx, path: string): Promise<Response> {
     return json({
       ...(await store.stats(now)),
       budget: genLimits(c.env).dailyGenBudget,
+      haikuUsdCap: genLimits(c.env).dailyHaikuUsdCap,
       transcriptDays: parseIntVar(c.env.TRANSCRIPT_DAYS, 90),
     });
   }

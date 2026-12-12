@@ -129,7 +129,7 @@ async function counterValue(key: string, win: number): Promise<number> {
   return rows.length === 0 ? 0 : Number(rows[0]?.["count"]);
 }
 
-const FORCE_LIMITS = { ytFetchPerMin: 1000, dailyGenBudget: 100_000 };
+const FORCE_LIMITS = { ytFetchPerMin: 1000, dailyGenBudget: 100_000, dailyHaikuUsdCap: 3 };
 
 async function openBreaker(): Promise<void> {
   await store().finish({
@@ -683,7 +683,11 @@ describe("force: other states", () => {
     await generate(ID, ok("Stays"));
     const budget = await counterValue("g:gen:day", DAY_START);
     const before = await store().getVideo(ID);
-    const out = await store().force(ID, NOW + 5, { ytFetchPerMin: 1000, dailyGenBudget: budget });
+    const out = await store().force(ID, NOW + 5, {
+      ytFetchPerMin: 1000,
+      dailyGenBudget: budget,
+      dailyHaikuUsdCap: 3,
+    });
     expect(out).toEqual({ kind: "paused", retryAfterSec: DAY_START + DAY - (NOW + 5) });
     expect(await store().getVideo(ID)).toEqual(before);
     expect(await store().peek(ID, NOW + 5)).toEqual({ status: "ok", title: "Stays" });
@@ -692,23 +696,35 @@ describe("force: other states", () => {
 
   it("is paused ahead of queueing when the breaker is open too", async () => {
     await openBreaker();
-    const out = await store().force(ID, NOW + 5, { ytFetchPerMin: 1000, dailyGenBudget: 0 });
+    const out = await store().force(ID, NOW + 5, {
+      ytFetchPerMin: 1000,
+      dailyGenBudget: 0,
+      dailyHaikuUsdCap: 3,
+    });
     expect(out.kind).toBe("paused");
     expect(await store().getVideo(ID)).toBeNull();
   });
 
   it("queues with why pacing when the minute's reads are used up, and goes when there is room", async () => {
     await store().begin(beginArgs(vid(2)));
-    expect(await store().force(ID, NOW + 5, { ytFetchPerMin: 1, dailyGenBudget: 100_000 })).toEqual(
-      {
-        kind: "queued",
-        why: "pacing",
-      },
-    );
+    expect(
+      await store().force(ID, NOW + 5, {
+        ytFetchPerMin: 1,
+        dailyGenBudget: 100_000,
+        dailyHaikuUsdCap: 3,
+      }),
+    ).toEqual({
+      kind: "queued",
+      why: "pacing",
+    });
     expect((await store().getVideo(ID))?.queue?.origin).toBe("admin");
     // The next minute has room.
     expect(
-      await store().force(vid(3), NOW + MIN, { ytFetchPerMin: 1, dailyGenBudget: 100_000 }),
+      await store().force(vid(3), NOW + MIN, {
+        ytFetchPerMin: 1,
+        dailyGenBudget: 100_000,
+        dailyHaikuUsdCap: 3,
+      }),
     ).toEqual({ kind: "go" });
   });
 
@@ -916,7 +932,7 @@ describe("force: queued, then supplied by a fetcher", () => {
 // ------------------------------------------------------------------ queue
 
 describe("wanted queue with admin rows", () => {
-  const LEASE_LIMITS = { ytFetchPerMin: 1000, dailyGenBudget: 100_000 };
+  const LEASE_LIMITS = { ytFetchPerMin: 1000, dailyGenBudget: 100_000, dailyHaikuUsdCap: 3 };
 
   /** feed oldest, then push, on-demand, then two admin rows, the later-created first in the list. */
   async function mixed(): Promise<void> {

@@ -81,6 +81,13 @@ export function parseIntVar(value: string | undefined, fallback: number): number
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
+/** A positive decimal such as "3" or "2.5"; a missing, unparsable or non-positive value is the fallback. */
+export function parsePositiveDecimalVar(value: string | undefined, fallback: number): number {
+  if (value === undefined || !/^\s*\d+(\.\d+)?\s*$/.test(value)) return fallback;
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }

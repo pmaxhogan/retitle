@@ -50,8 +50,13 @@ Deploys happen on push to main through Workers Builds. Never run `wrangler deplo
 - A phone's word that a video has no caption track is a hint, like its word that a video
   is gone: the answer is `pending`, the row is kept for an hour and the video stays queued
   for a fetcher. Only a fetcher's or the server's own "no track" is final.
-- `src/llm/prices.ts` holds list prices for the admin page's estimate only. Look a price up
-  on the provider's page and update `PRICES_AS_OF` with it; never fill one in from memory.
+- `src/llm/prices.ts` holds list prices for the admin page's estimate and for the daily
+  Anthropic cap (`DAILY_HAIKU_USD_CAP`, read from the same recorded runs the admin usage
+  view reads). Look a price up on the provider's page and update `PRICES_AS_OF` with it;
+  never fill one in from memory.
+- The daily Anthropic cap holds on every path that starts a model call (generate, supply,
+  the tick, admin "Generate now"): a new such path must call `dayIsSpent` in the store.
+  Only Anthropic calls count; a used-up cap pauses, it never falls through to Workers AI.
 - Bump `PROMPT_VERSION` in `src/llm/index.ts` when the prompt or the validator changes.
 - A bot check is never worked around: no cookies, tokens or visitor data, and no moving to
   another address to get past one. The server answers `need` and a trusted client supplies

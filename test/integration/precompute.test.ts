@@ -276,6 +276,7 @@ describe("store: queueing videos ahead of demand", () => {
         publicGenPerAddressPerDay: 9,
         ytFetchPerMin: 9,
         dailyGenBudget: 9,
+        dailyHaikuUsdCap: 3,
         supplyPerMin: 1,
         supplyPerDay: 1,
       },

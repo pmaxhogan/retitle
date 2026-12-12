@@ -72,7 +72,11 @@ describe("runTick", () => {
       );
     expect(await due()).toEqual({ not_before: NOW + 15 * 60, leased_until: 0 });
     expect(
-      await store().serverBatch(NOW + 15 * 60 - 1, 2, { ytFetchPerMin: 6, dailyGenBudget: 99 }),
+      await store().serverBatch(NOW + 15 * 60 - 1, 2, {
+        ytFetchPerMin: 6,
+        dailyGenBudget: 99,
+        dailyHaikuUsdCap: 3,
+      }),
     ).toEqual([]);
     expect((await store().stats(NOW)).wanted.feed).toBe(1);
   });

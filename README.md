@@ -126,8 +126,15 @@ create, no other services.
 Models and limits are plain variables in `wrangler.jsonc`. Without an Anthropic key the
 server runs on Workers AI alone, so a fresh deployment needs no model key at all.
 `DAILY_GEN_BUDGET` is the spending cap: the most titles written per day across everyone
-(3,000 by default, roughly a tenth of a cent each). `PRECOMPUTE_PER_DAY` caps how many
-new uploads are queued ahead of time. Until `ADMIN_TOKEN` or the Access pair is set,
+(3,000 by default, roughly a tenth of a cent each). `DAILY_HAIKU_USD_CAP` is the dollar
+cap beside it: the most estimated US dollars of Anthropic (Haiku) calls per UTC day, 3 by
+default. The estimate is the recorded tokens of every Anthropic call, including calls whose
+title was then rejected and the second step, at the list prices in `src/llm/prices.ts`;
+Workers AI calls do not count. Once the day's estimate reaches the cap nothing new is
+generated (the same "paused until the day ends" answer as a used-up budget, on every path
+including the tick and Generate now), and a run already in flight may finish, so a day can
+end a little over. A missing, unparsable or non-positive value means 3. `PRECOMPUTE_PER_DAY`
+caps how many new uploads are queued ahead of time. Until `ADMIN_TOKEN` or the Access pair is set,
 `/admin` answers 404.
 
 ### The admin page
@@ -135,7 +142,7 @@ new uploads are queued ahead of time. Until `ADMIN_TOKEN` or the Access pair is 
 `/admin` is the operator's console:
 
 - Overview: titles stored, reasons for "no title", the waiting list, the breaker, today
-  against the daily budget, and runs, tokens and timings by day and by model.
+  against the daily budget and the Haiku dollar cap, and runs, tokens and timings by day and by model.
 - Videos: every video a title was asked for, with search and filters. A video's page shows
   each run: the caption text the model was given, the title it wrote, which model, how many
   attempts and tokens, and how long each stage took. The Cost column is an estimate: the

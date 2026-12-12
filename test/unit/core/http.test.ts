@@ -5,6 +5,7 @@ import {
   errorJson,
   json,
   parseIntVar,
+  parsePositiveDecimalVar,
   readBounded,
   readJsonObject,
   readLimited,
@@ -109,6 +110,31 @@ describe("parseIntVar", () => {
     expect(parseIntVar("-1", 5)).toBe(5);
     expect(parseIntVar("abc", 5)).toBe(5);
     expect(parseIntVar(undefined, 5)).toBe(5);
+  });
+});
+
+describe("parsePositiveDecimalVar", () => {
+  it("parses positive decimals and falls back otherwise", () => {
+    expect(parsePositiveDecimalVar("3", 9)).toBe(3);
+    expect(parsePositiveDecimalVar("2.5", 9)).toBe(2.5);
+    expect(parsePositiveDecimalVar(" 0.25 ", 9)).toBe(0.25);
+    for (const bad of [
+      "0",
+      "0.0",
+      "-1",
+      "-2.5",
+      "abc",
+      "3abc",
+      "",
+      " ",
+      "1e3",
+      "Infinity",
+      ".5",
+      "3.",
+    ]) {
+      expect(parsePositiveDecimalVar(bad, 9)).toBe(9);
+    }
+    expect(parsePositiveDecimalVar(undefined, 9)).toBe(9);
   });
 });
 

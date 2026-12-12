@@ -21,6 +21,7 @@ export const LIMITS: GenLimits = {
   publicGenPerAddressPerDay: 100,
   ytFetchPerMin: 1000,
   dailyGenBudget: 100_000,
+  dailyHaikuUsdCap: 3,
   supplyPerMin: 100,
   supplyPerDay: 1000,
   wantedMax: 5000,

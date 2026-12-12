@@ -17,6 +17,8 @@ export interface GenLimits {
   ytFetchPerMin: number;
   /** Global: generations started per UTC day. */
   dailyGenBudget: number;
+  /** Global: estimated US dollars of Anthropic calls per UTC day (see `estimateCapCostUsd`). */
+  dailyHaikuUsdCap: number;
   /** Per token, supplies per minute and per day. */
   supplyPerMin: number;
   supplyPerDay: number;
@@ -160,6 +162,8 @@ export interface Stats {
 /** Plain counts for one UTC day. `supplied`: captions sent by a phone or by a home fetcher. */
 export interface DayCounts {
   generations: number;
+  /** Estimated US dollars of Anthropic calls that reported tokens, the figure the cap uses. */
+  haikuUsd: number;
   reads: number;
   supplied: { supplier: number; fetcher: number };
 }
