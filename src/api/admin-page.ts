@@ -161,6 +161,19 @@ function rel(sec) {
 function timeAndRel(sec) {
   return isNum(sec) ? fmtTime(sec) + " (" + rel(sec) + ")" : "-";
 }
+/* Queue times: 0 means "never set", and a time already past needs no date. */
+function isAhead(sec) {
+  return isNum(sec) && sec > Date.now() / 1000;
+}
+function dueText(sec) {
+  return isAhead(sec) ? timeAndRel(sec) : "now";
+}
+function leaseText(sec) {
+  return isAhead(sec) ? timeAndRel(sec) : "not leased";
+}
+function aheadIso(sec) {
+  return isAhead(sec) ? isoTime(sec) : "";
+}
 function dur(sec) {
   if (!isNum(sec)) return "-";
   const h = Math.floor(sec / 3600);
@@ -916,8 +929,8 @@ function renderDetail(id, d, seq, fresh) {
   if (q) {
     parts.push(h("h2", null, "In the fetcher queue"), kv([
       ["Origin", dash(q.origin)],
-      ["Due", timeAndRel(q.notBefore)],
-      ["Leased until", isNum(q.leasedUntil) ? timeAndRel(q.leasedUntil) : "not leased"],
+      ["Due", dueText(q.notBefore)],
+      ["Leased until", leaseText(q.leasedUntil)],
       ["Attempts", num(q.attempts)],
       ["Queued", timeAndRel(q.createdAt)],
     ]));
@@ -1064,8 +1077,8 @@ async function loadQueue(r, seq) {
     const rows = (data.queue || []).map((q) => [
       { c: videoLink(q.videoId), cls: "nowrap" },
       dash(q.origin),
-      { c: timeAndRel(q.notBefore), title: isoTime(q.notBefore), cls: "nowrap" },
-      { c: isNum(q.leasedUntil) ? timeAndRel(q.leasedUntil) : "-", title: isoTime(q.leasedUntil), cls: "nowrap" },
+      { c: dueText(q.notBefore), title: aheadIso(q.notBefore), cls: "nowrap" },
+      { c: isAhead(q.leasedUntil) ? timeAndRel(q.leasedUntil) : "-", title: aheadIso(q.leasedUntil), cls: "nowrap" },
       { c: num(q.attempts), cls: "num" },
       { c: fmtTime(q.createdAt), title: isoTime(q.createdAt), cls: "nowrap" },
     ]);
