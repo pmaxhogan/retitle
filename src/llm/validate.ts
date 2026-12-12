@@ -27,6 +27,17 @@ const BAIT_PHRASES: ReadonlyArray<readonly [RegExp, string]> = [
 const SPONSOR_MENTION =
   /\b(?:sponsor(?:ed|ship)?|ad|advert|advertisement)\s+(?:read|segment|spot|plug|message)s?\b|\bsponsored\s+by\b|\bbrought\s+to\s+you\s+by\b|\bpromo\s+code\b/i;
 
+/**
+ * Openings that name the kind of video instead of its subject ("Commentary on ..."). They are
+ * cut rather than refused, because what follows is already the title. Only labels that add
+ * nothing are listed: "Review of", "Summary of" and "Comparing" say something about the video.
+ */
+const LABEL_OPENERS: readonly RegExp[] = [
+  /^(?:(?:a|an|some|my)\s+)?(?:(?:brief|quick|short|few)\s+)?(?:commentary\s+(?:on|about)|discussion\s+(?:of|on|about)|thoughts\s+(?:on|about)|overview\s+of)\s+/i,
+  /^an?\s+(?:(?:brief|quick|short|closer)\s+)?(?:look\s+at|video\s+(?:about|on))\s+/i,
+  /^(?:talking\s+about|discussing)\s+/i,
+];
+
 // Typographic characters written as escapes so this file stays ASCII.
 const TYPOGRAPHIC: ReadonlyArray<readonly [RegExp, string]> = [
   [/[\u2018\u2019\u201A\u201B\u2032]/g, "'"],
@@ -88,6 +99,18 @@ export function normaliseTitle(input: string): string {
     t = t.slice(0, -1).trimEnd();
   }
   return t;
+}
+
+/**
+ * Drops a label opener ("Commentary on", "A look at") so the title starts with its subject.
+ * Left alone when less than two words would remain: that is not a title any more.
+ */
+export function stripLabelOpener(title: string): string {
+  for (const opener of LABEL_OPENERS) {
+    const rest = title.replace(opener, "");
+    if (rest !== title) return rest.split(" ").length >= 2 ? rest : title;
+  }
+  return title;
 }
 
 /**
@@ -173,7 +196,7 @@ export function validateTitle(raw: string, ctx: ValidationContext): ValidationRe
 
   if (/[\r\n]/.test(candidate.trim())) return fail("The title contains a line break.");
 
-  const title = capitaliseFirst(normaliseTitle(candidate));
+  const title = capitaliseFirst(stripLabelOpener(normaliseTitle(candidate)));
   if (title === "") return fail("The title is empty.");
   if (title.length > MAX_TITLE_CHARS) {
     return fail(`The title is ${title.length} characters; it must be at most ${MAX_TITLE_CHARS}.`);

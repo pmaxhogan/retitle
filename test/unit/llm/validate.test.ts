@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { capitaliseFirst, normaliseTitle, validateTitle } from "../../../src/llm/validate.ts";
+import {
+  capitaliseFirst,
+  normaliseTitle,
+  stripLabelOpener,
+  validateTitle,
+} from "../../../src/llm/validate.ts";
 
 const RU =
   "\u041A\u0430\u043A \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442 \u0434\u0432\u0438\u0433\u0430\u0442\u0435\u043B\u044C";
@@ -199,6 +204,46 @@ describe("a sponsor inside the video", () => {
     "Adding a message queue to a small web service",
   ])("accepts %s, which is about the thing itself", (title) => {
     expect(validateTitle(wrap(title), { originalTitle: "" })).toEqual({ ok: true, title });
+  });
+});
+
+describe("a label opener", () => {
+  it.each([
+    [
+      "Commentary on Microsoft's AI control warning, OpenAI researcher's warning, and AI hiring effects",
+      "Microsoft's AI control warning, OpenAI researcher's warning, and AI hiring effects",
+    ],
+    ["A discussion of the new city budget", "The new city budget"],
+    ["Some thoughts on the iPhone camera", "The iPhone camera"],
+    ["Thoughts about iPhone cameras in low light", "iPhone cameras in low light"],
+    ["A quick look at three budget laptops", "Three budget laptops"],
+    ["An overview of how vaccines are tested", "How vaccines are tested"],
+    ["A video about restoring a rusty bicycle", "Restoring a rusty bicycle"],
+    ["Talking about rent prices in large cities", "Rent prices in large cities"],
+    ["Discussing a court ruling on school funding", "A court ruling on school funding"],
+    ["commentary about a chess match | Club night E3", "A chess match | Club night E3"],
+  ])("cuts %s down to its subject", (written, title) => {
+    expect(validateTitle(wrap(written), { originalTitle: "" })).toEqual({ ok: true, title });
+  });
+
+  it.each([
+    // One word would be left: not a title.
+    "Thoughts on minimalism",
+    // These say something about the video.
+    "Review of a mid-range mirrorless camera",
+    "Summary of a three-hour city council meeting",
+    "Comparing three phones released in 2026",
+    // An imperative, not a label.
+    "Look at how a lock is picked",
+    "Why commentary on sports changed in the 1990s",
+  ])("leaves %s as written", (title) => {
+    expect(validateTitle(wrap(title), { originalTitle: "" })).toEqual({ ok: true, title });
+  });
+
+  it("is applied once, not again to what is left", () => {
+    expect(stripLabelOpener("Thoughts on a discussion of city budgets")).toBe(
+      "a discussion of city budgets",
+    );
   });
 });
 

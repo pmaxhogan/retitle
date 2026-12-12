@@ -50,6 +50,7 @@ describe("system prompt", () => {
       '{"title": null, "reason"',
       "Series and episodes",
       "Leave sponsors out",
+      "Start with the subject itself",
     ]) {
       expect(SYSTEM_PROMPT).toContain(phrase);
     }
