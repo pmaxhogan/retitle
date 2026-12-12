@@ -49,6 +49,7 @@ describe("system prompt", () => {
       "Decline",
       '{"title": null, "reason"',
       "Series and episodes",
+      "Leave sponsors out",
     ]) {
       expect(SYSTEM_PROMPT).toContain(phrase);
     }

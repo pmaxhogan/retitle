@@ -176,6 +176,32 @@ describe("sentence case with many names", () => {
   });
 });
 
+describe("a sponsor inside the video", () => {
+  it.each([
+    "Two people pretend to rescue an alien from a bathroom hole, with a sponsor read for Stitch",
+    "Testing a robot vacuum on thick carpet, plus a sponsored segment",
+    "Repairing a cracked phone screen at home, sponsored by a VPN company",
+    "Morning news roundup with an ad read in the middle",
+    "Building a desk from oak, brought to you by a tool maker",
+    "Cooking ramen from scratch and a promo code for knives",
+  ])("refuses %s", (title) => {
+    expect(validateTitle(wrap(title), { originalTitle: "" })).toEqual({
+      ok: false,
+      declined: false,
+      problem: expect.stringMatching(/mentions a sponsor or an advertisement/),
+    });
+  });
+
+  it.each([
+    "How YouTube sponsorships work for small channels",
+    "Why sponsors are leaving a football league",
+    "Reading the first chapter of a novel aloud",
+    "Adding a message queue to a small web service",
+  ])("accepts %s, which is about the thing itself", (title) => {
+    expect(validateTitle(wrap(title), { originalTitle: "" })).toEqual({ ok: true, title });
+  });
+});
+
 describe("rejected answers", () => {
   it.each([
     ["Title Case", wrap("How To Build A Steam Engine From Scrap Metal"), /Title Case/],

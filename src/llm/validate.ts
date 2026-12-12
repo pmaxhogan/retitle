@@ -20,6 +20,13 @@ const BAIT_PHRASES: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bwhat\s+happens\s+next\b/i, "what happens next"],
 ];
 
+/**
+ * Wording that describes an advertisement inside the video. Kept narrow on purpose: a video
+ * about sponsorship itself ("How YouTube sponsorships work") must still get its title.
+ */
+const SPONSOR_MENTION =
+  /\b(?:sponsor(?:ed|ship)?|ad|advert|advertisement)\s+(?:read|segment|spot|plug|message)s?\b|\bsponsored\s+by\b|\bbrought\s+to\s+you\s+by\b|\bpromo\s+code\b/i;
+
 // Typographic characters written as escapes so this file stays ASCII.
 const TYPOGRAPHIC: ReadonlyArray<readonly [RegExp, string]> = [
   [/[\u2018\u2019\u201A\u201B\u2032]/g, "'"],
@@ -196,6 +203,13 @@ export function validateTitle(raw: string, ctx: ValidationContext): ValidationRe
 
   for (const [re, label] of BAIT_PHRASES) {
     if (re.test(title)) return fail(`The title contains the clickbait phrase "${label}".`);
+  }
+
+  if (SPONSOR_MENTION.test(title)) {
+    return fail(
+      "The title mentions a sponsor or an advertisement inside the video. Leave it out and " +
+        "describe only the video itself.",
+    );
   }
 
   return { ok: true, title };
