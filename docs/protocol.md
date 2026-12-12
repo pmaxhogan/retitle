@@ -130,6 +130,16 @@ is kept for an hour only, and the server still asks a fetcher to confirm it. The
 for a `supplier`'s video of 185 seconds or less that came without `isShort`: no title for
 an hour, and the video stays on the list for a fetcher, which can see its shape.
 
+A `supplier`'s supply with `track: null` is a hint too, because its way of choosing a track
+may leave out one the server would use. The answer is `pending` with a `retryAfter` two
+minutes away: look the video up again then. Meanwhile the video stays on the list for a
+fetcher, and a lookup gets `none` (`no_transcript`) for up to an hour unless the fetcher
+found captions and a title was made. A fetcher's `track: null` is final.
+
+When you choose the track, keep the automatic track of the video's original language even
+when its address carries `variant=gemini`: on a video with dubbed audio that is the
+video's own speech, and the automatic tracks of the dubs are not.
+
 ## 4. Fetchers: `GET /v1/wanted?limit=n`
 
 For tokens with the `fetcher` role. Returns videos the server wants a transcript for and

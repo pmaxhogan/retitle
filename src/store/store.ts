@@ -63,6 +63,8 @@ const MAX_WANTED_ATTEMPTS = 6;
 const SUPPLY_HEAD_START = 120;
 /** How long a supplier's word that a video is gone stands before someone else confirms it. */
 const UNCONFIRMED_TTL = 3600;
+/** A track list is quick for a fetcher to check: the supplier is told to look again this soon. */
+const CONFIRM_SOON = 120;
 const UNCONFIRMED = "unconfirmed";
 const GAVE_UP_RETRY = 7 * DAY;
 const MAX_LEASE = 20;
@@ -314,10 +316,13 @@ export class Store extends DurableObject<Env> {
       return { status: "need", retryAfter: now + needRetry(duration) };
     }
 
-    // A supplier's "gone" or "shape unknown" keeps the video queued so a fetcher or the server
-    // confirms it.
+    // A supplier's "gone", "shape unknown" or "no caption track" keeps the video queued so a
+    // fetcher or the server confirms it.
     const unconfirmed =
-      args.unconfirmed === true && outcome.kind === "none" && outcome.reason === "ineligible";
+      args.unconfirmed === true &&
+      outcome.kind === "none" &&
+      (outcome.reason === "ineligible" ||
+        (outcome.reason === "no_transcript" && outcome.detail === "no_track"));
     // A fresh upload often gets its captions later: precompute rows wait for them.
     const queued = sql
       .exec<{ origin: string; attempts: number }>(
@@ -375,18 +380,22 @@ export class Store extends DurableObject<Env> {
       }
       case "none": {
         if (unconfirmed) {
-          record("none", { reason: "ineligible", detail: UNCONFIRMED });
-          return storeNone(
+          record("none", { reason: outcome.reason, detail: UNCONFIRMED });
+          const kept = storeNone(
             sql,
             videoId,
             key,
             now,
             attempts,
-            "ineligible",
+            outcome.reason,
             UNCONFIRMED,
             now + UNCONFIRMED_TTL,
             source,
           );
+          // The video may well have captions the supplier could not use, and a title soon.
+          return outcome.reason === "no_transcript"
+            ? { status: "pending", retryAfter: now + CONFIRM_SOON }
+            : kept;
         }
         const retryAfter =
           now + Math.max(outcome.retryAfterSec, noneBackoff(outcome.reason, attempts));

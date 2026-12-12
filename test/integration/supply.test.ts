@@ -287,18 +287,61 @@ describe("supplying a transcript", () => {
     });
   });
 
-  it("maps no captions and an ineligible video, including isCrawlable false", async () => {
-    const t = await newToken();
-    const none = harness({ youtube: fakeYouTube({ track: null }) });
-    const noCaptions = await call(
-      none.deps,
-      post(OTHER, t.token, supply({ track: null, segments: [] })),
-    );
-    expect(await body(noCaptions.res)).toEqual({
-      status: "none",
-      reason: "no_transcript",
-      retryAfter: NOW + 900,
+  describe("a supply with no caption track", () => {
+    const noTrack = () => harness({ youtube: fakeYouTube({ track: null }) });
+    const trackless = () => supply({ track: null, segments: [] });
+
+    it("is only a hint from a phone: look again soon, the video stays queued for a fetcher", async () => {
+      const h = noTrack();
+      const phone = await newToken();
+      const first = await call(h.deps, post(OTHER, phone.token, trackless()));
+      expect(first.res.status).toBe(202);
+      expect(await body(first.res)).toEqual({ status: "pending", retryAfter: NOW + 120 });
+      expect(h.llm.requests).toHaveLength(0);
+      expect((await store().stats(NOW)).wanted.feed).toBe(3);
+      // Until someone confirms it, the phone's own answer is what a lookup gets.
+      expect(await store().peek(OTHER, NOW)).toEqual({
+        status: "none",
+        reason: "no_transcript",
+        retryAfter: NOW + 3600,
+      });
+      const again = await call(h.deps, post(OTHER, phone.token, trackless()));
+      expect(await body(again.res)).toMatchObject({ status: "none", reason: "no_transcript" });
+
+      // The fetcher reads the track list as the server does, finds the track and supplies it.
+      const fetcher = await newToken("home", "fetcher");
+      const settled = await call(harness().deps, post(OTHER, fetcher.token));
+      expect(await body(settled.res)).toMatchObject({ status: "ok", title: "A Fine Title" });
+      expect((await store().stats(NOW)).wanted.feed).toBe(2);
+      expect(await store().peek(OTHER, NOW)).toMatchObject({ status: "ok" });
     });
+
+    it("is final from a fetcher", async () => {
+      const h = noTrack();
+      const fetcher = await newToken("home", "fetcher");
+      const { res } = await call(h.deps, post(OTHER, fetcher.token, trackless()));
+      expect(await body(res)).toEqual({
+        status: "none",
+        reason: "no_transcript",
+        retryAfter: NOW + 900,
+      });
+    });
+
+    it("leaves a phone's empty track as it was: that is not about the track list", async () => {
+      const h = harness();
+      const phone = await newToken();
+      const { res } = await call(h.deps, post(OTHER, phone.token, supply({ segments: [] })));
+      expect(res.status).toBe(200);
+      expect(await body(res)).toEqual({
+        status: "none",
+        reason: "no_transcript",
+        retryAfter: NOW + 900,
+      });
+    });
+  });
+
+  it("maps an ineligible video, including isCrawlable false", async () => {
+    const t = await newToken();
 
     const live = harness({
       youtube: fakeYouTube({

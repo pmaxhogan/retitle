@@ -49,6 +49,13 @@ export async function settle(
     outcome.kind === "none" &&
     outcome.reason === "ineligible" &&
     outcome.detail === "shape_unknown";
+  // A phone that found no caption track may only have found none it can use: its reader and
+  // the server's can differ. The fetcher, which reads the track list as the server does, decides.
+  const trackUnknown =
+    caller.supplier === true &&
+    outcome.kind === "none" &&
+    outcome.reason === "no_transcript" &&
+    outcome.detail === "no_track";
   return getStore(env).finish({
     videoId,
     outcome,
@@ -57,7 +64,7 @@ export async function settle(
     source,
     wantedMax: parseIntVar(env.WANTED_MAX, 5000),
     canSupply: caller.canSupply === true,
-    unconfirmed: caller.unconfirmed === true || shapeUnknown,
+    unconfirmed: caller.unconfirmed === true || shapeUnknown || trackUnknown,
     playerOk: probe.playerOk,
     origin: caller.origin,
     run: trace.run,

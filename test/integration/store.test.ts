@@ -994,6 +994,48 @@ describe("a supplier's word that a video is gone", () => {
     ).toEqual([A]);
   });
 
+  it("covers a supplier that found no caption track, who is told to look again soon", async () => {
+    const supplier = await newToken("s", "supplier");
+    const fetcher = await newToken("f", "fetcher");
+    await forceWanted(A);
+    await store().beginSupply(supplyArgs(A, supplier.hash));
+    expect(
+      await store().finish({
+        videoId: A,
+        outcome: { kind: "none", reason: "no_transcript", detail: "no_track", retryAfterSec: 900 },
+        now: NOW,
+        promptVersion: 1,
+        source: "supplied",
+        unconfirmed: true,
+      }),
+    ).toEqual({ status: "pending", retryAfter: NOW + 120 });
+    expect((await store().stats(NOW)).wanted.ondemand).toBe(1);
+    expect(await store().peek(A, NOW)).toEqual({
+      status: "none",
+      reason: "no_transcript",
+      retryAfter: NOW + HOUR,
+    });
+    expect((await store().beginSupply(supplyArgs(A, supplier.hash, NOW + 1))).kind).toBe("cached");
+    expect(await store().beginSupply(supplyArgs(A, fetcher.hash, NOW + 1))).toEqual({
+      kind: "go",
+      role: "fetcher",
+    });
+  });
+
+  it("does not cover an empty track: that is stored as usual", async () => {
+    await forceWanted(A);
+    await store().begin(beginArgs(A));
+    await store().finish({
+      videoId: A,
+      outcome: { kind: "none", reason: "no_transcript", detail: "empty_track", retryAfterSec: 900 },
+      now: NOW,
+      promptVersion: 1,
+      unconfirmed: true,
+    });
+    expect((await store().stats(NOW)).wanted.ondemand).toBe(0);
+    expect(await store().peek(A, NOW)).toMatchObject({ reason: "no_transcript" });
+  });
+
   it("only applies to a gone video: other verdicts are stored as usual", async () => {
     await forceWanted(A);
     await store().begin(beginArgs(A));

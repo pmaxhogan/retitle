@@ -91,8 +91,9 @@ export interface FinishArgs {
   /** The caller's token may supply: a block queues the video with a head start for it. */
   canSupply?: boolean;
   /**
-   * A supplier (not a fetcher) said the video is gone, or could not tell whether a short video
-   * is a Short: keep the answer for one hour and keep the video queued for a fetcher.
+   * A supplier (not a fetcher) said the video is gone, could not tell whether a short video
+   * is a Short, or found no caption track: keep the answer for one hour and keep the video
+   * queued for a fetcher.
    */
   unconfirmed?: boolean;
   /** The server's own read of the player answered (not blocked): the breaker's streak ends. */

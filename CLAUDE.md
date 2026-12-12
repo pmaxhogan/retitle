@@ -47,6 +47,9 @@ Deploys happen on push to main through Workers Builds. Never run `wrangler deplo
   stream is square or taller; when the shape is unknown it is refused too (`shape_unknown`),
   never guessed. A phone's short video without `isShort` is kept for an hour only and
   stays queued, so the fetcher, which reads the shape, settles it.
+- A phone's word that a video has no caption track is a hint, like its word that a video
+  is gone: the answer is `pending`, the row is kept for an hour and the video stays queued
+  for a fetcher. Only a fetcher's or the server's own "no track" is final.
 - `src/llm/prices.ts` holds list prices for the admin page's estimate only. Look a price up
   on the provider's page and update `PRICES_AS_OF` with it; never fill one in from memory.
 - Bump `PROMPT_VERSION` in `src/llm/index.ts` when the prompt or the validator changes.
