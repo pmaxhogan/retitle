@@ -51,7 +51,8 @@ export async function admin(c: Ctx, path: string): Promise<Response> {
     return new Response(adminPage(nonce), {
       headers: {
         "content-type": "text/html; charset=utf-8",
-        "cache-control": "no-store",
+        // no-transform: a proxy in front (Cloudflare's analytics, for one) may not add a script.
+        "cache-control": "no-store, no-transform",
         "referrer-policy": "no-referrer",
         "x-frame-options": "DENY",
         "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'`,

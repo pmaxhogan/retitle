@@ -64,6 +64,8 @@ describe("the page", () => {
     const csp = res.headers.get("content-security-policy") ?? "";
     expect(csp).toContain("default-src 'none'");
     expect(csp).toContain("connect-src 'self'");
+    // A proxy in front may not add a script of its own to the page.
+    expect(res.headers.get("cache-control")).toBe("no-store, no-transform");
     const html = await res.text();
     const nonce = /nonce-([0-9a-f-]+)/.exec(csp)?.[1] ?? "missing";
     expect(html).toContain(`<script nonce="${nonce}">`);

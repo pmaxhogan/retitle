@@ -297,10 +297,16 @@ export interface UsageDay {
 export interface UsageModel {
   provider: string;
   model: string;
+  /** Runs that called this model at least once. */
   runs: number;
+  /** Calls made to it, corrective retries included. */
+  calls: number;
+  /** Titles it wrote. */
   ok: number;
+  /** Its own tokens: a run that fell back to another model is split between the two. */
   inputTokens: number;
   outputTokens: number;
+  /** Median model time of the runs whose title it wrote. */
   llmMsP50: number | null;
 }
 

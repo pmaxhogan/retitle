@@ -1576,6 +1576,7 @@ describe("usage", () => {
         provider: "workers-ai",
         model: "m1",
         runs: 4,
+        calls: 4,
         ok: 3,
         inputTokens: 400,
         outputTokens: 40,
@@ -1585,12 +1586,66 @@ describe("usage", () => {
         provider: "anthropic",
         model: "big",
         runs: 1,
+        calls: 1,
         ok: 1,
         inputTokens: 100,
         outputTokens: 10,
         llmMsP50: 100,
       },
     ]);
+  });
+
+  it("credits each call to the model that made it when a run fell back to a second model", async () => {
+    const call = (provider: string, model: string, round: number, result: LlmStep["result"]) => ({
+      ...STEP,
+      provider,
+      model,
+      round,
+      result,
+      inputTokens: provider === "anthropic" ? 3000 : 2000,
+      outputTokens: provider === "anthropic" ? 40 : 20,
+    });
+    const steps = [
+      call("anthropic", "big", 1, "invalid"),
+      call("anthropic", "big", 2, "invalid"),
+      call("workers-ai", "m1", 1, "invalid"),
+      call("workers-ai", "m1", 2, "ok"),
+    ];
+    // The run itself is recorded under the model that answered last, with the whole total.
+    await finishRun(
+      vid(1),
+      ok(),
+      timed(1, 700, { attempts: 4, inputTokens: 10_000, outputTokens: 120, steps }),
+      { now: NOW },
+    );
+    // Steps that cannot be read count as one call of the run's own model.
+    await finishRun(vid(2), ok(), timed(1, 300), { now: NOW + 1 });
+    await sqlRows("UPDATE runs SET steps = '{not json' WHERE video_id = ?", vid(2));
+    const { models, days } = await store().usage(NOW, 14);
+    expect(models).toEqual([
+      {
+        provider: "workers-ai",
+        model: "m1",
+        runs: 2,
+        calls: 3,
+        ok: 2,
+        inputTokens: 4100,
+        outputTokens: 50,
+        llmMsP50: 300,
+      },
+      {
+        provider: "anthropic",
+        model: "big",
+        runs: 1,
+        calls: 2,
+        ok: 0,
+        inputTokens: 6000,
+        outputTokens: 80,
+        llmMsP50: null,
+      },
+    ]);
+    // The day's totals are the runs' own totals, whoever spent them.
+    expect(days[0]).toMatchObject({ runs: 2, inputTokens: 10_100, outputTokens: 130 });
   });
 
   it("looks back the number of UTC days asked for, today included", async () => {

@@ -482,11 +482,13 @@ function renderOverview(s, usage) {
   ], usageRows, { empty: "No runs recorded yet." });
 
   const modelRows = ((usage && usage.models) || []).map((m) => [
-    dash(m.provider), dash(m.model), { c: num(m.runs), cls: "num" }, { c: num(m.ok), cls: "num" },
+    dash(m.provider), dash(m.model), { c: num(m.runs), cls: "num" }, { c: num(m.calls), cls: "num" },
+    { c: num(m.ok), cls: "num" },
     { c: num(m.inputTokens), cls: "num" }, { c: num(m.outputTokens), cls: "num" }, { c: ms(m.llmMsP50), cls: "num" },
   ]);
   const modelTable = table([
-    "Provider", "Model", { label: "Runs", num: true }, { label: "Titles", num: true },
+    "Provider", "Model", { label: "Runs", num: true }, { label: "Calls", num: true },
+    { label: "Titles", num: true },
     { label: "Tokens in", num: true }, { label: "Tokens out", num: true }, { label: "Median model", num: true },
   ], modelRows, { empty: "No model calls recorded yet." });
 

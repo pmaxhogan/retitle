@@ -40,7 +40,8 @@ const FETCH_TIMEOUT_MS = 10_000;
 
 const SECURITY_HEADERS = {
   "content-type": "text/html; charset=utf-8",
-  "cache-control": "no-store",
+  // no-transform: a proxy in front (Cloudflare's analytics, for one) may not add a script.
+  "cache-control": "no-store, no-transform",
   "referrer-policy": "no-referrer",
   "x-content-type-options": "nosniff",
   "content-security-policy":

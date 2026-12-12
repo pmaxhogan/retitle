@@ -54,6 +54,8 @@ describe("handleConnect / handlePrivacy", () => {
     expect(res.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
     expect(res.headers.get("content-security-policy")).not.toContain("form-action");
     expect(res.headers.get("x-frame-options")).toBe("DENY");
+    // A proxy in front may not add a script of its own to the page.
+    expect(res.headers.get("cache-control")).toBe("no-store, no-transform");
     const body = await res.text();
     expect(body).toContain("/connect/google/start");
   });

@@ -1157,20 +1157,39 @@ export class Store extends DurableObject<Env> {
         since,
       )
       .toArray();
+    // A run that fell back to a second model spent tokens on both, so each call is credited to
+    // the model that made it. A run recorded without its calls counts as one call of its model.
+    // CASE, not AND: only CASE promises that the length is not asked of text that is not JSON.
+    const hasSteps = "(CASE WHEN json_valid(steps) THEN json_array_length(steps) > 0 ELSE 0 END)";
     const modelRows = sql
       .exec<{
         provider: string;
         model: string;
         runs: number;
+        calls: number;
         ok: number;
         input_tokens: number;
         output_tokens: number;
       }>(
-        `SELECT provider, model, COUNT(*) AS runs, COALESCE(SUM(outcome = 'ok'), 0) AS ok,
-           COALESCE(SUM(input_tokens), 0) AS input_tokens,
+        `WITH calls AS (
+           SELECT r.id AS run_id, json_extract(s.value, '$.provider') AS provider,
+             json_extract(s.value, '$.model') AS model,
+             COALESCE(json_extract(s.value, '$.result') = 'ok', 0) AS wrote,
+             COALESCE(json_extract(s.value, '$.inputTokens'), 0) AS input_tokens,
+             COALESCE(json_extract(s.value, '$.outputTokens'), 0) AS output_tokens
+           FROM runs r, json_each(CASE WHEN ${hasSteps} THEN r.steps ELSE '[]' END) s
+           WHERE r.at >= ?
+           UNION ALL
+           SELECT id, provider, model, outcome = 'ok', COALESCE(input_tokens, 0),
+             COALESCE(output_tokens, 0)
+           FROM runs WHERE at >= ? AND NOT ${hasSteps}
+         )
+         SELECT provider, model, COUNT(DISTINCT run_id) AS runs, COUNT(*) AS calls,
+           COALESCE(SUM(wrote), 0) AS ok, COALESCE(SUM(input_tokens), 0) AS input_tokens,
            COALESCE(SUM(output_tokens), 0) AS output_tokens
-         FROM runs WHERE at >= ? AND provider IS NOT NULL AND model IS NOT NULL
+         FROM calls WHERE provider IS NOT NULL AND model IS NOT NULL
          GROUP BY provider, model ORDER BY runs DESC, provider, model`,
+        since,
         since,
       )
       .toArray();
@@ -1220,6 +1239,7 @@ export class Store extends DurableObject<Env> {
         provider: m.provider,
         model: m.model,
         runs: m.runs,
+        calls: m.calls,
         ok: m.ok,
         inputTokens: m.input_tokens,
         outputTokens: m.output_tokens,
