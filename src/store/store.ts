@@ -1,3 +1,4 @@
+import { estimateCostUsd, estimateRunCostUsd } from "../llm/prices.ts";
 import { DurableObject } from "cloudflare:workers";
 
 import type { Env } from "../env.ts";
@@ -1046,7 +1047,7 @@ export class Store extends DurableObject<Env> {
            t.track, t.source, t.attempts, t.retry_after, t.created_at, t.updated_at,
            r.id AS run_id, r.at AS run_at, r.origin AS run_origin, r.original_title, r.channel,
            r.length_s, r.input_tokens, r.output_tokens, r.ms_total, r.ms_llm, r.llm_attempts,
-           r.transcript_chars, r.sampled
+           r.transcript_chars, r.sampled, r.steps AS run_steps, r.model AS run_model
          ${from} ${clause(where)} ORDER BY t.updated_at DESC, t.video_id DESC LIMIT ?`,
         ...params,
         limit + 1,
@@ -1070,6 +1071,12 @@ export class Store extends DurableObject<Env> {
                 lengthSeconds: row.length_s,
                 inputTokens: row.input_tokens,
                 outputTokens: row.output_tokens,
+                costUsd: estimateRunCostUsd({
+                  steps: parseSteps(row.run_steps),
+                  model: row.run_model,
+                  inputTokens: row.input_tokens,
+                  outputTokens: row.output_tokens,
+                }),
                 msTotal: row.ms_total,
                 msLlm: row.ms_llm,
                 llmAttempts: row.llm_attempts,
@@ -1254,6 +1261,7 @@ export class Store extends DurableObject<Env> {
         ok: m.ok,
         inputTokens: m.input_tokens,
         outputTokens: m.output_tokens,
+        costUsd: estimateCostUsd(m.model, m.input_tokens, m.output_tokens),
         llmMsP50: percentile(llmByModel.get(`${m.provider}|${m.model}`), 0.5),
       })),
     };
@@ -1298,6 +1306,8 @@ type ListRow = TitleRow & {
   llm_attempts: number | null;
   transcript_chars: number | null;
   sampled: number | null;
+  run_steps: string | null;
+  run_model: string | null;
 };
 
 type WantedRow = {
@@ -1430,6 +1440,12 @@ function runDetail(row: RunRow): RunDetail {
             attempts: row.llm_attempts,
             inputTokens: row.input_tokens,
             outputTokens: row.output_tokens,
+            costUsd: estimateRunCostUsd({
+              steps: parseSteps(row.steps),
+              model: row.model,
+              inputTokens: row.input_tokens,
+              outputTokens: row.output_tokens,
+            }),
             steps: parseSteps(row.steps),
           },
     ms: { total: row.ms_total, read: row.ms_read, llm: row.ms_llm },

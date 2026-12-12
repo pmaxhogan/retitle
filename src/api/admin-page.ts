@@ -1,3 +1,5 @@
+import { PRICES_AS_OF } from "../llm/prices.ts";
+
 /**
  * The admin console: one self-contained page, no external assets.
  *
@@ -61,7 +63,7 @@ table.fixed td { padding: .25rem .4rem; overflow: hidden; }
 table.fixed th { padding: .25rem .4rem; }
 table.fixed .cut { display: block; max-width: none; }
 .c-when { width: 8.5rem; } .c-video { width: 10.5rem; } .c-orig { width: 11rem; } .c-result { width: 15rem; } .c-chan { width: 7rem; }
-.c-src { width: 4.5rem; } .c-model { width: 7rem; } .c-tok { width: 6rem; } .c-time { width: 6.5rem; }
+.c-src { width: 4.5rem; } .c-model { width: 7rem; } .c-tok { width: 6rem; } .c-cost { width: 5rem; } .c-time { width: 6.5rem; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: .75rem; align-items: start; }
 @media (min-width: 44rem) { .card.wide { grid-column: span 2; } }
 .card { border: 1px solid var(--line); border-radius: 4px; padding: .5rem .75rem; min-width: 0; }
@@ -100,7 +102,7 @@ details > summary { cursor: pointer; margin: .5rem 0; }
 </div>
 <form id="auth" class="msg" hidden autocomplete="off"></form>
 <p id="msg" class="msg" role="status"></p>
-<main>
+<main data-prices="${PRICES_AS_OF}">
   <section id="view-overview" hidden></section>
   <section id="view-videos" hidden></section>
   <section id="view-video" hidden></section>
@@ -132,6 +134,12 @@ function ms(n) {
 function pair(a, b) {
   return isNum(a) || isNum(b) ? num(a) + " / " + num(b) : "-";
 }
+/* A cost estimate in US dollars: a run costs a fraction of a cent, so small sums keep more digits. */
+function usd(n) {
+  if (!isNum(n)) return "-";
+  return "$" + (n >= 1 ? n.toFixed(2) : n >= 0.01 ? n.toFixed(3) : n.toFixed(5));
+}
+const COST_NOTE = "Estimate at list prices as of " + document.querySelector("main").dataset.prices + ": tokens of every model call times that model's price. Cached input and free allowances are not taken off.";
 function fmtTime(sec) {
   if (!isNum(sec)) return "-";
   const d = new Date(sec * 1000);
@@ -240,7 +248,7 @@ function badge(text, cls) {
 }
 function kv(pairs) {
   const dl = h("dl", { class: "kv" });
-  pairs.forEach((p) => dl.append(h("dt", null, p[0]), h("dd", { class: p[2] || "" }, p[1])));
+  pairs.forEach((p) => dl.append(h("dt", null, p[0]), h("dd", { class: p[2] || "", title: p[3] }, p[1])));
   return dl;
 }
 function card(title, pairs) {
@@ -537,12 +545,14 @@ function renderOverview(s, usage) {
   const modelRows = ((usage && usage.models) || []).map((m) => [
     dash(m.provider), dash(m.model), { c: num(m.runs), cls: "num" }, { c: num(m.calls), cls: "num" },
     { c: num(m.ok), cls: "num" },
-    { c: num(m.inputTokens), cls: "num" }, { c: num(m.outputTokens), cls: "num" }, { c: ms(m.llmMsP50), cls: "num" },
+    { c: num(m.inputTokens), cls: "num" }, { c: num(m.outputTokens), cls: "num" },
+    { c: usd(m.costUsd), cls: "num", title: COST_NOTE }, { c: ms(m.llmMsP50), cls: "num" },
   ]);
   const modelTable = table([
     "Provider", "Model", { label: "Runs", num: true }, { label: "Calls", num: true },
     { label: "Titles", num: true },
-    { label: "Tokens in", num: true }, { label: "Tokens out", num: true }, { label: "Median model", num: true },
+    { label: "Tokens in", num: true }, { label: "Tokens out", num: true },
+    { label: "Cost", num: true, title: COST_NOTE }, { label: "Median model", num: true },
   ], modelRows, { empty: "No model calls recorded yet." });
 
   return [
@@ -706,11 +716,12 @@ function buildVideosView() {
   const more = h("button", { id: "more", type: "button", hidden: true, onclick: () => loadVideos(false) }, "Load more");
   const body = h("tbody", { id: "videos-body" });
   const heads = ["When", "Video", "Original title", "Result", "Channel", "Source", "Model",
-    { label: "Tokens in / out", num: true }, { label: "Time (model)", num: true }];
-  const cols = ["c-when", "c-video", "c-orig", "c-result", "c-chan", "c-src", "c-model", "c-tok", "c-time"];
+    { label: "Tokens in / out", num: true }, { label: "Cost", num: true, title: COST_NOTE },
+    { label: "Time (model)", num: true }];
+  const cols = ["c-when", "c-video", "c-orig", "c-result", "c-chan", "c-src", "c-model", "c-tok", "c-cost", "c-time"];
   const tbl = h("div", { class: "scroll" }, h("table", { class: "fixed" },
     h("colgroup", null, cols.map((c) => h("col", { class: c }))),
-    h("thead", null, h("tr", null, heads.map((x) => h("th", { class: x.num ? "num" : "" }, x.label || x)))), body));
+    h("thead", null, h("tr", null, heads.map((x) => h("th", { class: x.num ? "num" : "", title: x.title }, x.label || x)))), body));
 
   const purgeIn = h("input", { id: "vid", placeholder: "video id or link", maxLength: 300, autocomplete: "off" });
   const purgeHost = h("span");
@@ -767,7 +778,7 @@ async function loadVideos(reset) {
     videosDirty = false;
     rows.forEach((v) => body.append(videoRow(v)));
     if (!list.rows.length) {
-      body.append(h("tr", null, h("td", { colspan: 9, class: "muted" }, "No videos match.")));
+      body.append(h("tr", null, h("td", { colspan: 10, class: "muted" }, "No videos match.")));
     }
     $("f-count").textContent = "showing " + num(list.rows.length) + " of " + num(list.total);
     $("more").hidden = !list.next;
@@ -790,6 +801,7 @@ function videoRow(v) {
     td(dash(v.source)),
     td({ c: cut(v.model), title: v.provider || "" }),
     td({ c: run ? pair(run.inputTokens, run.outputTokens) : "-", cls: "num" }),
+    td({ c: run ? usd(run.costUsd) : "-", cls: "num", title: COST_NOTE }),
     td({ c: run ? ms(run.msTotal) + " (" + ms(run.msLlm) + ")" : "-", cls: "num" }),
   );
   tr.addEventListener("click", (ev) => {
@@ -1002,6 +1014,7 @@ function runBlock(run) {
         ["Attempts", num(m.attempts)],
         ["Tokens in", num(m.inputTokens)],
         ["Tokens out", num(m.outputTokens)],
+        ["Cost", usd(m.costUsd), "", COST_NOTE],
       ]
     : [["Model", "not called"]];
 

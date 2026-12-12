@@ -136,7 +136,9 @@ new uploads are queued ahead of time. Until `ADMIN_TOKEN` or the Access pair is 
   against the daily budget, and runs, tokens and timings by day and by model.
 - Videos: every video a title was asked for, with search and filters. A video's page shows
   each run: the caption text the model was given, the title it wrote, which model, how many
-  attempts and tokens, and how long each stage took.
+  attempts and tokens, and how long each stage took. The Cost column is an estimate: the
+  tokens of every model call times that model's list price in `src/llm/prices.ts`. Cached
+  input and free allowances are not taken off, so the real bill is a little lower.
 - Generate now: paste a video id or a link to ask for that video again. It sets the stored
   answer and its retry wait aside and nothing else: a video with a community title, an
   unlisted video or a blocked server gets the same answer as always. When the server cannot

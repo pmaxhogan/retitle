@@ -191,6 +191,8 @@ export interface VideoListRow extends CurrentAnswer {
     lengthSeconds: number | null;
     inputTokens: number | null;
     outputTokens: number | null;
+    /** Estimate at list prices; null when a model it called has no listed price. */
+    costUsd: number | null;
     msTotal: number | null;
     msLlm: number | null;
     llmAttempts: number | null;
@@ -258,6 +260,8 @@ export interface RunDetail {
     attempts: number | null;
     inputTokens: number | null;
     outputTokens: number | null;
+    /** Estimate at list prices; null when a model it called has no listed price. */
+    costUsd: number | null;
     steps: LlmStep[];
   } | null;
   ms: { total: number | null; read: number | null; llm: number | null };
@@ -309,6 +313,8 @@ export interface UsageModel {
   /** Its own tokens: a run that fell back to another model is split between the two. */
   inputTokens: number;
   outputTokens: number;
+  /** Estimate at list prices; null when the model has no listed price. */
+  costUsd: number | null;
   /** Median model time of the runs whose title it wrote. */
   llmMsP50: number | null;
 }

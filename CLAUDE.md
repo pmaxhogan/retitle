@@ -43,6 +43,8 @@ Deploys happen on push to main through Workers Builds. Never run `wrangler deplo
 - A video id must never appear in a log line, or in a row next to a token or an address.
 - Unlisted, private, live and upcoming videos are refused; a bot check from YouTube opens
   the breaker and is never cached as a per-video result.
+- `src/llm/prices.ts` holds list prices for the admin page's estimate only. Look a price up
+  on the provider's page and update `PRICES_AS_OF` with it; never fill one in from memory.
 - Bump `PROMPT_VERSION` in `src/llm/index.ts` when the prompt or the validator changes.
 - A bot check is never worked around: no cookies, tokens or visitor data, and no moving to
   another address to get past one. The server answers `need` and a trusted client supplies

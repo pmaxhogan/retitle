@@ -435,6 +435,55 @@ describe("runs: transcript retention", () => {
     expect((await runRows(vid(3)))[0]?.["transcript"]).not.toBeNull();
   });
 
+  it("estimates the cost of a run from its calls, in the list, the detail and the usage", async () => {
+    const haiku = "claude-haiku-5-5";
+    const deepseek = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
+    const call = (provider: string, model: string, result: LlmStep["result"]): LlmStep => ({
+      ...STEP,
+      provider,
+      model,
+      result,
+      inputTokens: 4000,
+      outputTokens: 30,
+    });
+    await finishRun(
+      vid(1),
+      {
+        kind: "ok",
+        title: "A Title",
+        language: "en",
+        provider: "workers-ai",
+        model: deepseek,
+        track: "asr",
+      },
+      runRec({
+        llm: {
+          provider: "workers-ai",
+          model: deepseek,
+          attempts: 2,
+          inputTokens: 8000,
+          outputTokens: 60,
+          steps: [call("anthropic", haiku, "invalid"), call("workers-ai", deepseek, "ok")],
+        },
+      }),
+    );
+    // One call of each model: 4000 in and 30 out at $0.10/$0.50 and at $0.30/$1.20 per million.
+    const expected = 0.000415 + 0.001236;
+    const listed = (await store().listVideos({ limit: 10 })).videos[0];
+    expect(listed?.run?.costUsd).toBeCloseTo(expected, 10);
+    const detail = await store().getVideo(vid(1));
+    expect(detail?.runs[0]?.llm?.costUsd).toBeCloseTo(expected, 10);
+    const { models } = await store().usage(NOW, 14);
+    expect(
+      models.map((m) => [m.model, m.costUsd === null ? null : Number(m.costUsd.toFixed(6))]),
+    ).toEqual(
+      expect.arrayContaining([
+        [haiku, 0.000415],
+        [deepseek, 0.001236],
+      ]),
+    );
+  });
+
   it("shows the cleared transcript as text null with its length in getVideo", async () => {
     await finishRun(vid(1), ok(), runRec(), { now: T });
     await finishRun(vid(2), ok(), runRec(), { now: T + 100 * DAY });
@@ -1195,6 +1244,7 @@ describe("listVideos", () => {
         lengthSeconds: 110,
         inputTokens: 700,
         outputTokens: 14,
+        costUsd: null,
         msTotal: 1500,
         msLlm: 1000,
         llmAttempts: 1,
@@ -1434,6 +1484,7 @@ describe("getVideo", () => {
           attempts: 1,
           inputTokens: 700,
           outputTokens: 14,
+          costUsd: null,
           steps: [STEP],
         },
         ms: { total: 1500, read: 400, llm: 1000 },
@@ -1624,6 +1675,7 @@ describe("usage", () => {
         ok: 3,
         inputTokens: 400,
         outputTokens: 40,
+        costUsd: null,
         llmMsP50: 500,
       },
       {
@@ -1634,6 +1686,7 @@ describe("usage", () => {
         ok: 1,
         inputTokens: 100,
         outputTokens: 10,
+        costUsd: null,
         llmMsP50: 100,
       },
     ]);
@@ -1675,6 +1728,7 @@ describe("usage", () => {
         ok: 2,
         inputTokens: 4100,
         outputTokens: 50,
+        costUsd: null,
         llmMsP50: 300,
       },
       {
@@ -1685,6 +1739,7 @@ describe("usage", () => {
         ok: 0,
         inputTokens: 6000,
         outputTokens: 80,
+        costUsd: null,
         llmMsP50: null,
       },
     ]);

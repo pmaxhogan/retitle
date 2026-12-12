@@ -564,6 +564,14 @@ describe("token roles", () => {
     expect(html).toContain('"PATCH"');
   });
 
+  it("shows a cost estimate that names the day its prices were read", async () => {
+    const h = harness();
+    const html = await (await call(h.deps, get("/admin"))).res.text();
+    expect(html).toMatch(/<main data-prices="\d{4}-\d{2}-\d{2}">/);
+    expect(html).toContain('{ label: "Cost", num: true, title: COST_NOTE }');
+    expect(html).toContain("usd(run.costUsd)");
+  });
+
   it("builds the token box only when a token is asked for", async () => {
     const h = harness();
     const html = await (await call(h.deps, get("/admin"))).res.text();
