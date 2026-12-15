@@ -62,6 +62,23 @@ jobs:
           test "$code" -eq 2
           echo "$out" | grep -q config_error
 
+      # tini must be PID 1 and reap orphans. The container runs `sleep 300` as its
+      # command (the real one exits 2 without config); the entrypoint is NOT
+      # overridden, so tini is really PID 1.
+      - name: PID 1 smoke test
+        run: |
+          set -u
+          docker run -d --name smoke retitle-fetcher:smoke sleep 300
+          sleep 2
+          pid1="$(docker exec smoke cat /proc/1/comm)"; [ "$pid1" = "tini" ] || { echo "PID 1 is $pid1, not tini"; exit 1; }
+          docker exec smoke sh -c 'sleep 1 & exit 0'; sleep 3
+          zombies="$(docker exec smoke sh -c 'cat /proc/[0-9]*/stat 2>/dev/null' | awk '$3 == "Z"' | wc -l)"
+          [ "$zombies" -eq 0 ] || { echo "$zombies zombie(s) left"; exit 1; }
+
+      - name: Tear down the smoke container
+        if: always()
+        run: docker rm -f smoke 2>/dev/null || true
+
       - name: Log in to GHCR
         uses: docker/login-action@v4
         with:
