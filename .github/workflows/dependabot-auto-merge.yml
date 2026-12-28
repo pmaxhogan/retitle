@@ -1,9 +1,11 @@
-# stack-template: automerge/workflow-run@2 93862fc347e2
+# stack-template: automerge/workflow-run@3 8103777e4275
 name: Dependabot auto-merge
 
 # Merge-on-green for repos where native auto-merge and rulesets do not exist
-# (private repos on GitHub Free). Runs after the CI workflow finishes green on
-# a Dependabot PR and merges it directly. Policy (stack standard
+# (private repos on GitHub Free, and repos that carry no ruleset by choice).
+# Starts when the CI workflow finishes green on a Dependabot PR, waits until
+# every other check on the same commit is done, and merges only when all of them
+# are green. Policy (stack standard
 # deps.dependabot-policy):
 #   - minor and patch: merge
 #   - major: merge only when EVERY bumped package is @types/* or a dev-only
@@ -16,8 +18,11 @@ name: Dependabot auto-merge
 #     prove the PR is a security fix)
 #   - no semver update type and versions that are not plain x.y.z
 #     (calendar-versioned artifacts): hold, ONE comment
-# The coverage ratchet runs inside CI, so a bump that moves coverage turns CI
-# red and never reaches this workflow.
+# The coverage ratchet is its own workflow ("coverage"), not a job inside CI, so
+# a green CI run says nothing about it. That is why the "Wait for every check"
+# step exists: without a ruleset nothing else holds the merge back. A PR held
+# there stays open; after a fixed or re-run check, re-run this workflow's run or
+# merge by hand (only CI starts this workflow).
 on:
   workflow_run:
     workflows: [ci]
@@ -26,7 +31,11 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  # write: dispatch CI after the merge; read is needed to list the runs
   actions: write
+  # checks and statuses from outside Actions (Workers Builds, for example)
+  checks: read
+  statuses: read
 
 jobs:
   auto-merge:
@@ -37,6 +46,8 @@ jobs:
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.actor.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
+    # must stay above WAIT_MINUTES in the wait step
+    timeout-minutes: 45
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
@@ -115,8 +126,82 @@ jobs:
           console.log(`kind=${kind}`);
           JS
 
-      - name: Merge
+      # Workflow runs are read as runs, not as check runs: a job that waits on
+      # `needs` has no check run yet, but its run is already "in_progress".
+      - name: Wait for every check on the head commit
+        id: checks
         if: contains(fromJSON('["minor-or-patch","dev-major","security"]'), steps.meta.outputs.kind)
+        env:
+          WAIT_MINUTES: "35"
+        run: |
+          node - <<'JS' >> "$GITHUB_OUTPUT"
+          const { execFileSync } = require("child_process");
+          const { GH_REPO, HEAD_SHA, GITHUB_RUN_ID, WAIT_MINUTES } = process.env;
+          const list = (path, jq) =>
+            execFileSync("gh", ["api", "--paginate", `repos/${GH_REPO}/${path}`, "--jq", jq], { encoding: "utf8" })
+              .split("\n")
+              .filter(Boolean)
+              .map((line) => JSON.parse(line));
+          const read = () => {
+            const runs = new Map();
+            for (const r of list(
+              `actions/runs?head_sha=${HEAD_SHA}&per_page=100`,
+              ".workflow_runs[] | {id, name, event, workflow_id, run_number, status, conclusion}",
+            )) {
+              if (String(r.id) === GITHUB_RUN_ID) continue;
+              // a newer run of the same workflow replaces the older one
+              const key = `${r.workflow_id}/${r.event}`;
+              if (!runs.has(key) || runs.get(key).run_number < r.run_number) runs.set(key, r);
+            }
+            const checks = list(
+              `commits/${HEAD_SHA}/check-runs?per_page=100`,
+              '.check_runs[] | select(.app.slug != "github-actions") | {name, status, conclusion}',
+            );
+            const statuses = list(`commits/${HEAD_SHA}/status?per_page=100`, ".statuses[] | {name: .context, state}").map(
+              (s) => ({ name: s.name, status: s.state === "pending" ? "pending" : "completed", conclusion: s.state }),
+            );
+            return [...runs.values(), ...checks, ...statuses];
+          };
+          const show = (l) => l.map((c) => `${c.name} (${c.conclusion || c.status})`).join(", ");
+          (async () => {
+            const deadline = Date.now() + Number(WAIT_MINUTES) * 60000;
+            let last = "";
+            for (;;) {
+              let all = null;
+              try {
+                all = read();
+              } catch (e) {
+                console.error(`could not read the checks, trying again: ${String(e.message).split("\n")[0]}`);
+              }
+              if (all) {
+                const bad = all.filter(
+                  (c) => c.status === "completed" && !["success", "skipped", "neutral"].includes(c.conclusion),
+                );
+                const open = all.filter((c) => c.status !== "completed");
+                if (bad.length) {
+                  console.error(`::warning::not merging, not green: ${show(bad)}`);
+                  console.log("green=false");
+                  return;
+                }
+                if (all.length && !open.length) {
+                  console.error(`all green: ${show(all)}`);
+                  console.log("green=true");
+                  return;
+                }
+                if (show(open) !== last) console.error(`waiting for: ${(last = show(open))}`);
+              }
+              if (Date.now() > deadline) {
+                console.error(`::error::not merging, still not complete after ${WAIT_MINUTES} minutes: ${last}`);
+                process.exitCode = 1;
+                return;
+              }
+              await new Promise((r) => setTimeout(r, 20000));
+            }
+          })();
+          JS
+
+      - name: Merge
+        if: steps.checks.outputs.green == 'true'
         run: |
           gh pr merge "${{ steps.pr.outputs.number }}" --squash --match-head-commit "$HEAD_SHA"
           # A merge made with the workflow token does not trigger push

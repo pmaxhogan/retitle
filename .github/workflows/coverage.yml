@@ -1,4 +1,4 @@
-# stack-template: coverage/compare-job@1 8fae14cab399
+# stack-template: coverage/compare-job@2 f0c39e44e410
 name: coverage
 
 # Coverage ratchet for repos where GitHub's native "Restrict code coverage" ruleset
@@ -12,8 +12,9 @@ name: coverage
 #
 # This gates Dependabot PRs on purpose (D-RAT-2). A dependency bump that moves
 # coverage is worth a look, so a tripped bot PR is held for a human instead of
-# auto-merging. Mark the `coverage` check Required in the ruleset / branch protection
-# or a PR can merge before it finishes.
+# auto-merging. What holds it: in a repo with a ruleset, mark the `coverage` check
+# Required; without one, the automerge/workflow-run template waits for every check on
+# the head commit, this one included.
 on:
   pull_request:
     branches: [main]
